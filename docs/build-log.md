@@ -2,6 +2,12 @@
 
 > One entry per day: shipped / verified / deviations. Newest first.
 
+## D4-2a — zkLogin wired (2026-06-13)
+
+- [x] `@mysten/dapp-kit` 1.0.6 + `@mysten/enoki` 1.0.8 (sui-v2 era). `registerEnokiWallets` (Google) inside SuiClientProvider context; ConnectButton in header; autoConnect on.
+- [x] Preview: Sign-in renders, console clean. Gas source decision: **backend gas-owner sponsoring** (owner declined Enoki sponsorship feature) — sponsor endpoint with move-call target allowlist is next (D4-2b), then bet signing flow (D4-3).
+- ⏳ Awaiting one human click-through of the Google OAuth flow to confirm the full zkLogin handshake (cannot be automated).
+
 ## D4-1 — pairing + tiered thresholds (2026-06-13 early)
 
 - [x] `QuoteAudit.passId` — UP/DOWN written per audit pass; api `/market/current` serves only complete pairs (pre-passId fallback kept). Verified live: sum of asks 101.93%, both sides same forward.

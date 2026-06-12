@@ -29,7 +29,8 @@ function RegisterEnokiWallets() {
     }
     const { unregister } = registerEnokiWallets({
       apiKey,
-      providers: { google: { clientId } },
+      // pin redirect to the origin so deep links / hash never break OAuth exact-match
+      providers: { google: { clientId, redirectUrl: window.location.origin } },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       client: client as any,
       network,

@@ -110,15 +110,24 @@ function BetButton({
 
 function AccountCorner() {
   const account = useCurrentAccount();
+  const [copied, setCopied] = useState(false);
   if (account) {
     return (
-      <span
-        className="num rounded-full border px-3 py-1 text-xs"
-        style={{ borderColor: "var(--border)", color: "var(--ink-2)" }}
-        title={account.address}
+      <button
+        className="num cursor-pointer rounded-full border px-3 py-1 text-xs transition active:scale-95"
+        style={{
+          borderColor: "var(--border)",
+          color: copied ? "var(--win)" : "var(--ink-2)",
+        }}
+        title={`${account.address} — click to copy`}
+        onClick={async () => {
+          await navigator.clipboard.writeText(account.address);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        }}
       >
-        {account.address.slice(0, 6)}…{account.address.slice(-4)}
-      </span>
+        {copied ? "copied ✓" : `${account.address.slice(0, 6)}…${account.address.slice(-4)}`}
+      </button>
     );
   }
   return <ConnectButton connectText="Sign in" />;
