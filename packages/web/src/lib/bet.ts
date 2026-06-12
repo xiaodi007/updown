@@ -55,8 +55,14 @@ async function sponsorSignSubmit(
   kind: Transaction,
   sender: string,
   sign: SignFn,
+  client: ChainReader,
 ): Promise<string> {
-  const txKindB64 = toBase64(await kind.build({ onlyTransactionKind: true }));
+  // object inputs (coins/manager/oracle) need metadata resolution even for
+  // kind-only builds — thread the dapp-kit client through
+  const txKindB64 = toBase64(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await kind.build({ client: client as any, onlyTransactionKind: true }),
+  );
   const { txBytesB64, sponsorSignatureB64 } = await post<{
     txBytesB64: string;
     sponsorSignatureB64: string;
@@ -82,7 +88,7 @@ async function ensureManager(
   sign: SignFn,
   onStage: (s: string) => void,
 ): Promise<string> {
-  const ctx = await fetch(`${API}/user/${sender}/context`).then(
+  const ctx = await fetch(`${API}/user/${sender}/context?fresh=1`).then(
     (r) => r.json() as Promise<{ managerId: string | null; managerBalance: string }>,
   );
   if (ctx.managerId) return ctx.managerId;
@@ -90,7 +96,7 @@ async function ensureManager(
   onStage("Setting up your account…");
   const kind = new Transaction();
   kind.moveCall({ target: `${PREDICT_PACKAGE}::predict::create_manager` });
-  const digest = await sponsorSignSubmit(kind, sender, sign);
+  const digest = await sponsorSignSubmit(kind, sender, sign, client);
 
   // read the created manager straight from the tx (api cache is 30s behind)
   const tx = await client.getTransactionBlock({ digest, options: { showObjectChanges: true } });
@@ -168,7 +174,7 @@ export async function placeBet(opts: {
   });
 
   onStage("Waiting for your signature…");
-  const digest = await sponsorSignSubmit(kind, sender, sign);
+  const digest = await sponsorSignSubmit(kind, sender, sign, client);
 
   return {
     digest,

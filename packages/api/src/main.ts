@@ -125,9 +125,10 @@ app.get("/audit/recent", async () => {
 const managerCache = new Map<string, { at: number; managerId: string | null }>();
 const SERVER = process.env.PREDICT_SERVER ?? "https://predict-server.testnet.mystenlabs.com";
 
-async function findManager(address: string): Promise<string | null> {
+async function findManager(address: string, fresh = false): Promise<string | null> {
   const hit = managerCache.get(address);
-  if (hit && Date.now() - hit.at < 30_000) return hit.managerId;
+  if (!fresh && hit && Date.now() - hit.at < 30_000) return hit.managerId;
+  if (fresh && hit?.managerId) return hit.managerId; // a found manager never goes away
   let managerId: string | null = null;
   try {
     const res = await fetch(`${SERVER}/managers`, { signal: AbortSignal.timeout(20000) });
@@ -150,7 +151,8 @@ async function findManager(address: string): Promise<string | null> {
 app.get("/user/:address/context", async (req, reply) => {
   const { address } = req.params as { address: string };
   if (!/^0x[0-9a-f]{64}$/.test(address)) return reply.code(400).send({ error: "bad address" });
-  const managerId = await findManager(address);
+  const fresh = (req.query as { fresh?: string }).fresh === "1";
+  const managerId = await findManager(address, fresh);
   let managerBalance = "0";
   if (managerId) {
     try {
