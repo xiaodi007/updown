@@ -1,0 +1,108 @@
+import Fastify from "fastify";
+import cors from "@fastify/cors";
+import { prisma } from "./db.js";
+
+const app = Fastify({ logger: false });
+await app.register(cors, { origin: true });
+
+const PORT = Number(process.env.PORT ?? 8787);
+const FRESH_MS = 90_000; // quote older than this = stale → UI disables buttons
+
+app.get("/healthz", async () => ({ ok: true }));
+
+/**
+ * The Bet screen's single source: soonest active oracle + freshest audited
+ * quote pair (UP/DOWN with fair/ask/deviation) + countdown.
+ */
+app.get("/market/current", async (_req, reply) => {
+  const now = Date.now();
+  const oracle = await prisma.oracle.findFirst({
+    where: { status: "active", expiryMs: { gt: BigInt(now + 30_000) } },
+    orderBy: { expiryMs: "asc" },
+  });
+  if (!oracle) return reply.code(503).send({ error: "no active market" });
+
+  const [up, down, spot] = await Promise.all([
+    prisma.quoteAudit.findFirst({
+      where: { oracleId: oracle.oracleId, isUp: true },
+      orderBy: { id: "desc" },
+    }),
+    prisma.quoteAudit.findFirst({
+      where: { oracleId: oracle.oracleId, isUp: false },
+      orderBy: { id: "desc" },
+    }),
+    prisma.spotPrice.findFirst({
+      where: { oracleId: oracle.oracleId },
+      orderBy: { id: "desc" },
+    }),
+  ]);
+
+  const quoteAge = up ? now - up.fetchedAt.getTime() : null;
+  const stale = quoteAge === null || quoteAge > FRESH_MS;
+  const side = (q: typeof up) =>
+    q && {
+      askPrice: q.askPrice,
+      fair: q.fair,
+      deviationBps: Math.round(q.deviationBps),
+      expensive: q.expensive,
+      strikeUsd: q.strikeUsd,
+      // per 10 dUSDC payout, in base units (6dp)
+      cost10: q.mintCost,
+      win10: (10_000_000n - BigInt(q.mintCost)).toString(),
+    };
+
+  return {
+    oracleId: oracle.oracleId,
+    underlying: oracle.underlyingAsset,
+    expiryMs: Number(oracle.expiryMs),
+    secondsLeft: Math.max(0, Math.floor((Number(oracle.expiryMs) - now) / 1000)),
+    forwardUsd: up?.forward ?? (spot?.forward ? Number(spot.forward) / 1e9 : null),
+    ivAtm: up?.ivAtm ?? null,
+    quoteAgeMs: quoteAge,
+    stale,
+    up: side(up),
+    down: side(down),
+  };
+});
+
+/** Be-the-House screen: latest vault snapshot, honest numbers only. */
+app.get("/vault/summary", async (_req, reply) => {
+  const v = await prisma.vaultSnapshot.findFirst({ orderBy: { id: "desc" } });
+  if (!v) return reply.code(503).send({ error: "no vault data" });
+  const num = (s: string | null) => (s === null ? null : Number(s) / 1e6);
+  const value = num(v.vaultValue);
+  const maxPayout = num(v.totalMaxPayout);
+  return {
+    fetchedAt: v.fetchedAt,
+    vaultValueUsd: value,
+    totalMtmUsd: num(v.totalMtm),
+    totalMaxPayoutUsd: maxPayout,
+    availableLiquidityUsd: num(v.availableLiquidity),
+    availableWithdrawalUsd: num(v.availableWithdrawal),
+    plpSupply: num(v.plpTotalSupply),
+    worstCasePayoutPct: value && maxPayout ? +((maxPayout / value) * 100).toFixed(2) : null,
+  };
+});
+
+/** Status page: recent reconciliation rows. */
+app.get("/audit/recent", async () => {
+  const rows = await prisma.quoteAudit.findMany({ orderBy: { id: "desc" }, take: 50 });
+  return rows.map((r) => ({
+    t: r.fetchedAt,
+    isUp: r.isUp,
+    strikeUsd: r.strikeUsd,
+    forward: r.forward,
+    fair: r.fair,
+    ask: r.askPrice,
+    deviationBps: Math.round(r.deviationBps),
+    expensive: r.expensive,
+  }));
+});
+
+app
+  .listen({ port: PORT, host: "0.0.0.0" })
+  .then(() => console.log(`updown api on :${PORT}`))
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+vendor/
+.next/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+packages/chain/src/generated/
+*.db
+*.db-journal
+coverage/
+.turbo/

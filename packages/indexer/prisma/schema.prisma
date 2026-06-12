@@ -1,0 +1,90 @@
+// D1: sqlite for local dev (zero setup). D7 deploy: flip provider to "postgresql".
+// Portability rule: chain numerics stored as String (decimal), timestamps as BigInt ms.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Oracle {
+  oracleId          String   @id
+  predictId         String
+  underlyingAsset   String
+  expiryMs          BigInt
+  minStrike         String?
+  tickSize          String?
+  status            String
+  activatedAtMs     BigInt?
+  settlementPrice   String?
+  settledAtMs       BigInt?
+  createdCheckpoint BigInt?
+  rawJson           String
+  updatedAt         DateTime @updatedAt
+
+  @@index([status, expiryMs])
+}
+
+model SviUpdate {
+  id       Int      @id @default(autoincrement())
+  oracleId String
+  fetchedAt DateTime @default(now())
+  spot     String?
+  forward  String?
+  rawJson  String
+
+  @@index([oracleId, fetchedAt])
+}
+
+model SpotPrice {
+  id        Int      @id @default(autoincrement())
+  oracleId  String
+  fetchedAt DateTime @default(now())
+  spot      String?
+  forward   String?
+  rawJson   String
+
+  @@index([oracleId, fetchedAt])
+}
+
+// Engine-vs-protocol reconciliation rows — the data behind the "quote expensive"
+// user protection and the Status page deviation chart.
+model QuoteAudit {
+  id           Int      @id @default(autoincrement())
+  fetchedAt    DateTime @default(now())
+  oracleId     String
+  expiryMs     BigInt
+  strikeUsd    Int
+  isUp         Boolean
+  forward      Float
+  ivAtm        Float?
+  fair         Float
+  askPrice     Float
+  bidPrice     Float
+  deviationBps Float
+  expensive    Boolean
+  mintCost     String
+  redeemPayout String
+
+  @@index([oracleId, fetchedAt])
+  @@index([fetchedAt])
+}
+
+model VaultSnapshot {
+  id                  Int      @id @default(autoincrement())
+  fetchedAt           DateTime @default(now())
+  predictId           String
+  vaultBalance        String?
+  vaultValue          String?
+  totalMtm            String?
+  totalMaxPayout      String?
+  availableLiquidity  String?
+  availableWithdrawal String?
+  plpTotalSupply      String?
+  rawJson             String
+
+  @@index([predictId, fetchedAt])
+}

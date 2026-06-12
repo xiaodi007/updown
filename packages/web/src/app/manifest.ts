@@ -1,0 +1,18 @@
+import type { MetadataRoute } from "next";
+
+export default function manifest(): MetadataRoute.Manifest {
+  return {
+    name: "UpDown — one-tap BTC up/down on Sui",
+    short_name: "UpDown",
+    description:
+      "Bet up or down on BTC in one tap. Every number independently re-priced from on-chain data.",
+    start_url: "/",
+    display: "standalone",
+    background_color: "#FAF9F5",
+    theme_color: "#FAF9F5",
+    icons: [
+      { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
+      { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+  };
+}

@@ -1,0 +1,53 @@
+# Build log
+
+> One entry per day: shipped / verified / deviations. Newest first.
+
+## Acceptance audit — 2026-06-12 late evening
+
+- Health check: indexer + api daemons alive; /market/current fresh (up+down ask = 100.8%); web preview-verified, console clean.
+- Data accumulated: 3,822 oracles · 846 SVI · 588 spot · 150 quote-audit rows · 141 vault snapshots.
+- ⚠️ Insight: **64% of audit rows flag expensive (>150bps)** — static threshold too tight near expiry (spreads widen by design). D4: time-to-expiry-tiered thresholds in `assessQuote` (e.g. >10min:150 / 5-10min:300 / <5min:600bps), else the protection hint cries wolf.
+- Gaps found & queued (full list in docs/PLAN.md §三): UP/DOWN pairing across audit passes (passId fix), zkLogin gas source decision (Enoki sponsorship vs backend gas-owner), event-driven keeper, daemon persistence (ops/dev-up.sh added), vendor/ git-ignored + fetch script, PWA manifest + icons added.
+- Solidified this batch: first git commit, docs/PLAN.md refreshed to revised D4-D8, .env.example for chain, dev-up.sh.
+
+## D3 (pulled into 06-12 evening) — web skeleton + api live
+
+- [x] `@updown/api` (Fastify :8787): `/market/current` (soonest oracle + paired UP/DOWN audited quotes + staleness flag), `/vault/summary`, `/audit/recent`, `/healthz`. Reads indexer sqlite (datasourceUrl override; postgres on fly).
+- [x] `@updown/web` (Next 16 + Tailwind v4): Claude-style tokens (cream/ink/coral, serif wordmark, mono tabular nums, calm skeleton), Bet page with live BTC price, countdown ring, two bet cards showing the three sentences from REAL data, verified-dot, expensive-quote hint, stale→paused banner. **Preview-verified via screenshots, console clean.** dUSDC decimals=6 confirmed on-chain (CoinMetadata), config-flippable.
+- Fixed during preview verification: button default vertical centering (flex-col), "Pay 10" copy bug → "Pay {cost} → win back 10.00".
+- ⚠️ Known issue (minor): `/market/current` serves latest UP row + latest DOWN row which may come from different audit passes (forward moved between) → probabilities can sum ≠ 100% + deviation spikes near expiry. Fix D4: pair rows by audit pass id.
+- Next (D3 remainder): zkLogin/Enoki spike (creds ready in ops/.env.enoki); D4: signing flow + keeper.
+
+## D2 — 2026-06-12 (continued same session; dUSDC arrived <1h after form)
+
+- [x] **Quote decomposition** (`core/src/quote.ts`): cost/payout/netWin/maxLoss/multiple/impliedProb + drift-free `formatUnits` + `assessQuote` (expensive threshold 150bps). Core suite now **16/16 green**.
+- [x] **Continuous reconciliation live**: indexer audit loop (30s cadence) writing `QuoteAudit` rows (UP+DOWN, fair vs ask/bid vs deviation) + `SpotPrice` capture. Daemon restarted (`[audit] rows=2` confirmed).
+- [x] **200 dUSDC received** on funny-euclase (form turnaround <1h!), swept to updown-dev (tx `CGwESd6RcXJpCnMH6YU2dg4vNgkpV3YhFPtoT3sNmFNz`).
+- [x] **FIRST REAL MINT** — digest `DQYNUsD9Ak81FLTdzsyqJzECHrfuixk2csStzQ8fmLt1`: single PTB split 50 dUSDC → `predict_manager::deposit` → `predict::mint` UP @ $63,400, expiry 05:45Z, qty 10 dUSDC payout, **cost 3.189422 (ask 0.3189 — OTM UP, coherent)**. PositionMinted event on our manager.
+- 🔍 Finding: BalanceEvent exposes inner `balance_manager_id 0xec6148…` — **PredictManager DOES wrap a BalanceManager internally** (05-04 docs claim re-confirmed; June README just stopped mentioning it).
+- [x] **Real-money e2e CLOSED**: hedged both sides @ $63,400 (DOWN digest `7nt2rMzV…`, cost 9.282725 @ ask 0.9283). Settlement $63,322.56 → DOWN won. **A competing third-party keeper redeemed our position before our probe fired** (both position qtys already 0; payout auto-deposited). Manager: 50 − 3.189422 − 9.282725 + 10.000000 = **47.527853 ✓ exact**, realized_pnl −2.472147 = the double-sided spread (which also widened near expiry — fee-ramp observed live: DOWN ask 0.9283 vs fair ~0.85 at mint time).
+- 🔍 **Strategic findings for D4 keeper**:
+  1. **Live keeper competition already exists on testnet** — validates the niche, but our keeper must be event-stream-driven (OracleSettled via checkpoint stream), not polling, to ever win a race.
+  2. **`redeem_permissionless` has NO protocol-level tip** (payout 100% to owner via `deposit_permissionless`) — track idea #8's "tip" must be app-layer. Repositioning: for OUR users auto-claim is a pure UX feature ("you won, already in your balance"); it is not a bot profit center in current contracts.
+  3. `/oracles/:id/state` endpoint returned empty for this oracle while DB+on-chain agreed — server endpoint shape needs re-checking (use list endpoint or chain reads as source of truth).
+
+## D1 evening — D2 core pulled forward (2026-06-12)
+
+- [x] **SVI evaluator** (`core/src/svi.ts` + normal.ts): decode fixed-point events (FLOAT_SCALING=1e9 verified in Move constants), total variance, binary/range fair price, implied vol. **9/9 vitest green**, incl. live-params test recovering ~70% BTC short-expiry IV.
+- [x] **Protocol quote probe** (`chain/src/quote.ts`): devInspect `market_key::new` → `predict::get_trade_amounts`, BCS-parse (mint_cost, redeem_payout).
+- [x] **First live reconciliation** (`scripts/quote-check.ts`): BTC oracle 8.1min-to-expiry, forward $63,426.87, our ATM IV 33.5%. UP fair 0.6246 vs ask 0.6407/bid 0.6214; DOWN fair 0.3754 vs ask 0.3783/bid 0.3590. **Fair inside protocol bid/ask on both sides**; round-trip overround ≈1.9% ≈ base_spread const; asymmetric spread (258/78bps) = inventory-aware mid shift → this is the live data source for the "quote expensive, consider waiting" user-protection feature.
+- [x] Indexer daemon started (pid in /tmp/updown-indexer.log), accumulating SVI history for D6 replay/deviation charts.
+- [x] Enoki zkLogin key + Google OAuth Client ID received & stored (`ops/.env.enoki`) — D3 spike unblocked.
+- [x] **codegen DONE**: full typed bindings in `chain/src/generated/deepbook_predict/` (13 modules incl. predict/oracle/market_key/vault). Root cause of the "hang": first run downloads the entire MystenLabs/sui framework via git into ~/.move (silent, ~15min through proxy); a second concurrent run deadlocks on the cache lock. Fix sequence: kill all → warm cache (`sui move summary` with proxy) → rerun codegen (seconds). Workspace `pnpm -r typecheck` **5/5 Done** (needed `@types/node` in service packages + direct `@mysten/bcs` dep in chain for TS2742 portability).
+- Gotcha log: `sui-ts-codegen` spawns `sui move summary`; never run two concurrently; always `< /dev/null` for non-TTY codex/codegen-style CLIs on this machine.
+
+## D1 — 2026-06-12
+
+- [x] Repo scaffolded at `/Users/xiaodi/code/overflow/updown/`: pnpm monorepo, packages core/chain/indexer/keeper/api(+web placeholder), tsconfig base, git init.
+- [x] Docs pack exported: PRODUCT.md (spec v2) / PROTOCOL.md (integration handbook) / DESIGN.md (Claude-style UI tokens) / PLAN.md (approved 8-day plan).
+- [x] testnet wallet: `updown-dev` = `0x79adf560e8b22d26fd80c2b221a79a309cfb2550a203dccb6a413917edc7382b`, funded 3.00 SUI (transferred from existing keystore address; web-only faucet bypassed). Tx `DFWSxsf4qrim3xYcRoJ1op9d6yW4n4ekkcZocR6EgMbq`.
+- [x] indexer first sync (SQLite dev.db): **3,816 oracles (21 active), 6 SVI rows, 1 vault snapshot** (NAV ≈ $1.0147M, MTM $684.66). `npx tsx src/once.ts` is the repeatable verification.
+- [x] create_manager on-chain: digest `G1YRskHYLjG63xedaBemwQmkpAhhLz3kc2jG9sYDvhk1`, **PredictManager `0x9700c16e83ed6c0fe453d27cd135169b522918e9a789e92644842a31d7dd0bfa`** (saved to chain/.env).
+- [ ] codegen bindings from predict-testnet-4-16 (in progress — first runs hung, retrying with stdin redirect)
+- Deviations: ① no local Postgres on this machine → Prisma on **SQLite** for dev, provider flips to postgres at D7 fly.io deploy (schema uses portable String/BigInt types only). ② `@mysten/sui` v2.17 renamed client APIs: use `SuiJsonRpcClient` from `@mysten/sui/jsonRpc` (JSON-RPC fine until 2026-07-31 sunset, after hackathon). ③ pnpm needs explicit `https_proxy=http://127.0.0.1:7890` env on this machine.
+- dUSDC form submitted (owner), awaiting TG confirmation. Recipient = **funny-euclase `0xcdd7110b136c2448b1ec803308a55c5dc404ccc4bef94b017bf1d0ed6c5c6731`** (same local keystore — can sign). Pre-funded 0.2 SUI gas (tx `Bigy4XoNPfvbRNLSe4E2w6fwCwufFZBV49kCUCpyeppw`); arrival watcher polling every 5min → on arrival sweep dUSDC to updown-dev.
