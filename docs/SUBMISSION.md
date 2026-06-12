@@ -5,12 +5,13 @@
 - API Fly app `updown-api` is deployed with `DATABASE_URL`, `SUI_PRIVATE_KEY`, `PREDICT_OBJECT`, `PREDICT_SERVER`, and `CORS_ORIGINS`.
 - Worker Fly app `updown-worker` is deployed with the same `DATABASE_URL`, a keeper signer key, and `KEEPER_EXTRA_MANAGERS`.
 - Postgres starts empty; `fly.api.toml` runs `pnpm --filter @updown/indexer db:push` as the release command, then the worker rehydrates market/vault/audit data.
-- Web is statically exported with `NEXT_PUBLIC_API_URL=https://updown-api.fly.dev` and published through Walrus Sites.
-- After the Walrus URL is known, `CORS_ORIGINS` is set to the final Walrus origin plus local dev origins if needed.
+- Web is statically exported with `NEXT_PUBLIC_API_URL=https://updown-api.fly.dev` and published to Vercel.
+- After the Vercel production URL is known, `CORS_ORIGINS` is set to that origin plus local dev origins if needed.
+- Walrus Sites can be published as an optional artifact, but it does not block the primary demo URL.
 
 ## 90 Second Demo Script
 
-1. Open UpDown on the Walrus URL. Show BTC market, countdown, quote freshness, and Up/Down prices.
+1. Open UpDown on the Vercel URL. Show BTC market, countdown, quote freshness, and Up/Down prices.
 2. Sign in with Google. Place a small Up or Down bet through sponsored gas.
 3. Open the position row and show the Sui transaction digest.
 4. Navigate to Be the House. Supply 1 dUSDC, then withdraw after the confirmation appears.
@@ -47,7 +48,8 @@
 
 ## Submission Artifacts
 
-- Walrus site URL
+- Vercel site URL
+- Optional Walrus artifact URL/object
 - GitHub repo URL
 - 90 second video URL
 - Short description:

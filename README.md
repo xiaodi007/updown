@@ -73,7 +73,7 @@ fly launch --config fly.api.toml --no-deploy
 fly launch --config fly.worker.toml --no-deploy
 fly mpg attach <postgres-cluster-name> --app updown-api
 fly mpg attach <postgres-cluster-name> --app updown-worker
-fly secrets set --app updown-api SUI_PRIVATE_KEY=<sponsor-key> CORS_ORIGINS=<walrus-origin>
+fly secrets set --app updown-api SUI_PRIVATE_KEY=<sponsor-key> CORS_ORIGINS=<vercel-origin>
 fly secrets set --app updown-worker SUI_PRIVATE_KEY=<keeper-key> KEEPER_EXTRA_MANAGERS=<manager-id>
 fly deploy --config fly.api.toml
 fly deploy --config fly.worker.toml
@@ -84,10 +84,12 @@ Web:
 ```bash
 cd packages/web
 NEXT_PUBLIC_API_URL=https://updown-api.fly.dev pnpm build
-pnpm deploy:walrus
+pnpm dlx vercel deploy out --prod --yes --project updown
 ```
 
-After Walrus returns the site URL, update `CORS_ORIGINS` on `updown-api` and redeploy/restart the API.
+After Vercel returns the production URL, update `CORS_ORIGINS` on
+`updown-api` and redeploy/restart the API. Walrus Sites can still be published
+as an optional artifact, but Vercel is the primary demo URL.
 
 ## Verification
 

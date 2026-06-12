@@ -12,3 +12,4 @@ packages/chain/src/generated/
 *.db-journal
 coverage/
 .turbo/
+packages/web/out/
