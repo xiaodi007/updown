@@ -118,6 +118,56 @@ app.get("/audit/recent", async () => {
   }));
 });
 
+/**
+ * User context for the bet flow: their PredictManager (if any) + balances.
+ * Manager list comes from predict-server (filtered by creator), cached 30s.
+ */
+const managerCache = new Map<string, { at: number; managerId: string | null }>();
+const SERVER = process.env.PREDICT_SERVER ?? "https://predict-server.testnet.mystenlabs.com";
+
+async function findManager(address: string): Promise<string | null> {
+  const hit = managerCache.get(address);
+  if (hit && Date.now() - hit.at < 30_000) return hit.managerId;
+  let managerId: string | null = null;
+  try {
+    const res = await fetch(`${SERVER}/managers`, { signal: AbortSignal.timeout(20000) });
+    if (res.ok) {
+      const rows = (await res.json()) as Array<Record<string, unknown>>;
+      const mine = rows.find(
+        (r) =>
+          (r.sender === address || r.owner === address) &&
+          (r.manager_id ?? r.predict_manager_id ?? r.id),
+      );
+      if (mine) managerId = String(mine.manager_id ?? mine.predict_manager_id ?? mine.id);
+    }
+  } catch {
+    // fall through with null — client treats as "no manager yet"
+  }
+  managerCache.set(address, { at: Date.now(), managerId });
+  return managerId;
+}
+
+app.get("/user/:address/context", async (req, reply) => {
+  const { address } = req.params as { address: string };
+  if (!/^0x[0-9a-f]{64}$/.test(address)) return reply.code(400).send({ error: "bad address" });
+  const managerId = await findManager(address);
+  let managerBalance = "0";
+  if (managerId) {
+    try {
+      const res = await fetch(`${SERVER}/managers/${managerId}/summary`, {
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) {
+        const s = (await res.json()) as { trading_balance?: number | string };
+        managerBalance = String(s.trading_balance ?? "0");
+      }
+    } catch {
+      // leave zero — mint will fail loudly if actually insufficient
+    }
+  }
+  return { address, managerId, managerBalance };
+});
+
 interface SponsorBody {
   sender: string;
   txKindB64: string;

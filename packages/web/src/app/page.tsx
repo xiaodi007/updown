@@ -1,7 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ConnectButton, useCurrentAccount } from "@mysten/dapp-kit";
+import { useCallback, useEffect, useState } from "react";
+import {
+  ConnectButton,
+  useCurrentAccount,
+  useSignTransaction,
+  useSuiClient,
+} from "@mysten/dapp-kit";
+import { loadBets, placeBet, saveBet, type BetRecord, type MarketSide } from "@/lib/bet";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
 
@@ -67,10 +73,12 @@ function BetButton({
   side,
   q,
   disabled,
+  onSelect,
 }: {
   side: "up" | "down";
   q: SideQuote | null;
   disabled: boolean;
+  onSelect: () => void;
 }) {
   const isUp = side === "up";
   if (!q) return <div className="skeleton h-44 flex-1" aria-hidden />;
@@ -78,7 +86,7 @@ function BetButton({
   return (
     <button
       disabled={disabled}
-      onClick={() => console.log(`bet ${side} — signing flow lands D4`)}
+      onClick={onSelect}
       className="flex flex-1 flex-col items-stretch justify-start rounded-[var(--radius-card)] border p-5 text-left transition active:scale-[0.99] disabled:opacity-45"
       style={{ background: "var(--surface)", borderColor: "var(--border)" }}
     >
@@ -133,6 +141,151 @@ function AccountCorner() {
   return <ConnectButton connectText="Sign in" />;
 }
 
+function PositionList({ bets }: { bets: BetRecord[] }) {
+  const [, force] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => force((x) => x + 1), 1000);
+    return () => clearInterval(id);
+  }, []);
+  if (bets.length === 0) return null;
+  return (
+    <section className="flex flex-col gap-2">
+      {bets.slice(0, 4).map((b) => {
+        const left = Math.max(0, Math.floor((b.expiryMs - Date.now()) / 1000));
+        const live = left > 0;
+        return (
+          <a
+            key={b.digest}
+            href={`https://suiscan.xyz/testnet/tx/${b.digest}`}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-between rounded-[var(--radius-card)] border px-4 py-3 text-sm"
+            style={{ background: "var(--surface)", borderColor: "var(--border)" }}
+          >
+            <span style={{ color: b.isUp ? "var(--win)" : "var(--loss)" }}>
+              {b.isUp ? "Up" : "Down"} ${b.strikeUsd.toLocaleString()}
+            </span>
+            <span className="num" style={{ color: "var(--ink-2)" }}>
+              {fmtUnits(b.cost)} → {fmtUnits(b.quantity)}
+            </span>
+            <span className="num text-xs" style={{ color: "var(--ink-2)" }}>
+              {live
+                ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`
+                : "settling…"}
+            </span>
+          </a>
+        );
+      })}
+    </section>
+  );
+}
+
+const CHIPS = [5, 10, 25] as const;
+
+function BetPanel({
+  side,
+  market,
+  onDone,
+  onCancel,
+}: {
+  side: "up" | "down";
+  market: Market;
+  onDone: (rec: BetRecord) => void;
+  onCancel: () => void;
+}) {
+  const account = useCurrentAccount();
+  const client = useSuiClient();
+  const { mutateAsync: signTransaction } = useSignTransaction();
+  const [payout, setPayout] = useState<number>(10);
+  const [stage, setStage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const q = side === "up" ? market.up : market.down;
+  if (!account || !q) return null;
+  const cost = q.askPrice * payout;
+
+  const confirm = async () => {
+    setError(null);
+    try {
+      const ctx = await fetch(`${API}/user/${account.address}/context`).then(
+        (r) => r.json() as Promise<{ managerBalance: string }>,
+      );
+      const rec = await placeBet({
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        client: client as any,
+        sender: account.address,
+        side: {
+          oracleId: market.oracleId,
+          expiryMs: market.expiryMs,
+          strikeUsd: q.strikeUsd,
+          isUp: side === "up",
+          askPrice: q.askPrice,
+        },
+        quantity: BigInt(payout * 1_000_000),
+        managerBalance: BigInt(ctx.managerBalance ?? "0"),
+        sign: async ({ transaction }) => {
+          const r = await signTransaction({ transaction, chain: "sui:testnet" });
+          return { bytes: r.bytes, signature: r.signature };
+        },
+        onStage: setStage,
+      });
+      saveBet(rec);
+      setStage(null);
+      onDone(rec);
+    } catch (e) {
+      setStage(null);
+      setError((e as Error).message);
+    }
+  };
+
+  return (
+    <section
+      className="flex flex-col gap-3 rounded-[var(--radius-card)] border p-5"
+      style={{ background: "var(--surface)", borderColor: "var(--border)" }}
+    >
+      <div className="flex items-baseline justify-between">
+        <span className="font-medium" style={{ color: side === "up" ? "var(--win)" : "var(--loss)" }}>
+          Bet {side === "up" ? "Up" : "Down"} · ${q.strikeUsd.toLocaleString()}
+        </span>
+        <button className="text-xs" style={{ color: "var(--ink-2)" }} onClick={onCancel}>
+          cancel
+        </button>
+      </div>
+      <div className="flex gap-2">
+        {CHIPS.map((c) => (
+          <button
+            key={c}
+            onClick={() => setPayout(c)}
+            className="num flex-1 rounded-[var(--radius-btn)] border px-3 py-2 text-sm"
+            style={{
+              borderColor: payout === c ? "var(--accent)" : "var(--border)",
+              color: payout === c ? "var(--accent)" : "var(--ink-2)",
+            }}
+          >
+            win {c}
+          </button>
+        ))}
+      </div>
+      <p className="num text-sm">
+        Pay ~{cost.toFixed(2)} → win back {payout.toFixed(2)} · Max loss {cost.toFixed(2)}
+      </p>
+      {error && (
+        <p className="text-xs" style={{ color: "var(--loss)" }}>
+          {error}
+        </p>
+      )}
+      <button
+        onClick={confirm}
+        disabled={stage !== null}
+        className="rounded-[var(--radius-btn)] px-4 py-3 text-sm font-medium disabled:opacity-60"
+        style={{ background: "var(--accent)", color: "#fff" }}
+      >
+        {stage ?? `Confirm · pay ~${cost.toFixed(2)} dUSDC`}
+      </button>
+    </section>
+  );
+}
+
 export default function BetPage() {
   const [m, setM] = useState<Market | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -159,6 +312,14 @@ export default function BetPage() {
       clearInterval(id);
     };
   }, []);
+
+  const account = useCurrentAccount();
+  const [selected, setSelected] = useState<"up" | "down" | null>(null);
+  const [bets, setBets] = useState<BetRecord[]>([]);
+  const refreshBets = useCallback(() => {
+    if (account) setBets(loadBets(account.address));
+  }, [account]);
+  useEffect(refreshBets, [refreshBets]);
 
   const disabled = !m || m.stale || m.secondsLeft < 60;
 
@@ -211,9 +372,39 @@ export default function BetPage() {
       )}
 
       <section className="flex gap-4">
-        <BetButton side="up" q={m?.up ?? null} disabled={disabled} />
-        <BetButton side="down" q={m?.down ?? null} disabled={disabled} />
+        <BetButton
+          side="up"
+          q={m?.up ?? null}
+          disabled={disabled || !account}
+          onSelect={() => setSelected("up")}
+        />
+        <BetButton
+          side="down"
+          q={m?.down ?? null}
+          disabled={disabled || !account}
+          onSelect={() => setSelected("down")}
+        />
       </section>
+
+      {!account && m && (
+        <p className="text-center text-xs" style={{ color: "var(--ink-2)" }}>
+          Sign in with Google to place a bet — no wallet, no gas needed.
+        </p>
+      )}
+
+      {selected && m && (
+        <BetPanel
+          side={selected}
+          market={m}
+          onCancel={() => setSelected(null)}
+          onDone={() => {
+            setSelected(null);
+            refreshBets();
+          }}
+        />
+      )}
+
+      <PositionList bets={bets} />
 
       <footer className="mt-auto pt-8 text-center text-xs" style={{ color: "var(--ink-2)" }}>
         Every number independently re-priced from on-chain data · Status →

@@ -1,0 +1,201 @@
+import { Transaction } from "@mysten/sui/transactions";
+import { fromBase64, toBase64 } from "@mysten/sui/utils";
+import { API, CLOCK, DUSDC_TYPE, PREDICT_OBJECT, PREDICT_PACKAGE } from "./chain";
+
+// structural subset of the dapp-kit client we actually use
+export interface ChainReader {
+  getCoins(args: { owner: string; coinType: string }): Promise<{
+    data: Array<{ coinObjectId: string; balance: string; version: string; digest: string }>;
+  }>;
+  getTransactionBlock(args: {
+    digest: string;
+    options: { showObjectChanges: boolean };
+  }): Promise<{
+    objectChanges?: Array<{ type: string; objectType: string; objectId: string }> | null;
+  }>;
+}
+
+export interface MarketSide {
+  oracleId: string;
+  expiryMs: number;
+  strikeUsd: number;
+  isUp: boolean;
+  askPrice: number;
+}
+
+export interface BetRecord {
+  digest: string;
+  address: string;
+  oracleId: string;
+  expiryMs: number;
+  strikeUsd: number;
+  isUp: boolean;
+  quantity: string; // payout base units
+  cost: string; // base units actually charged (estimate at submit time)
+  placedAt: number;
+}
+
+type SignFn = (args: { transaction: Transaction }) => Promise<{
+  bytes: string;
+  signature: string;
+}>;
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${API}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const json = (await res.json()) as T & { error?: string };
+  if (!res.ok) throw new Error(json.error ?? `api ${res.status}`);
+  return json;
+}
+
+async function sponsorSignSubmit(
+  kind: Transaction,
+  sender: string,
+  sign: SignFn,
+): Promise<string> {
+  const txKindB64 = toBase64(await kind.build({ onlyTransactionKind: true }));
+  const { txBytesB64, sponsorSignatureB64 } = await post<{
+    txBytesB64: string;
+    sponsorSignatureB64: string;
+  }>("/tx/sponsor", { sender, txKindB64 });
+
+  const signed = await sign({ transaction: Transaction.from(fromBase64(txBytesB64)) });
+  if (signed.bytes !== txBytesB64) {
+    throw new Error("wallet altered sponsored transaction — aborting for safety");
+  }
+  const result = await post<{ digest: string; status: string; error?: string }>("/tx/submit", {
+    txBytesB64,
+    signatures: [signed.signature, sponsorSignatureB64],
+  });
+  if (result.status !== "success") {
+    throw new Error(result.error ?? "transaction failed on-chain");
+  }
+  return result.digest;
+}
+
+async function ensureManager(
+  client: ChainReader,
+  sender: string,
+  sign: SignFn,
+  onStage: (s: string) => void,
+): Promise<string> {
+  const ctx = await fetch(`${API}/user/${sender}/context`).then(
+    (r) => r.json() as Promise<{ managerId: string | null; managerBalance: string }>,
+  );
+  if (ctx.managerId) return ctx.managerId;
+
+  onStage("Setting up your account…");
+  const kind = new Transaction();
+  kind.moveCall({ target: `${PREDICT_PACKAGE}::predict::create_manager` });
+  const digest = await sponsorSignSubmit(kind, sender, sign);
+
+  // read the created manager straight from the tx (api cache is 30s behind)
+  const tx = await client.getTransactionBlock({ digest, options: { showObjectChanges: true } });
+  const created = (tx.objectChanges ?? []).find(
+    (c) => c.type === "created" && c.objectType.endsWith("::predict_manager::PredictManager"),
+  );
+  if (!created || created.type !== "created") throw new Error("manager not found after create");
+  return created.objectId;
+}
+
+export async function placeBet(opts: {
+  client: ChainReader;
+  sender: string;
+  side: MarketSide;
+  quantity: bigint; // payout base units
+  managerBalance: bigint;
+  sign: SignFn;
+  onStage: (stage: string) => void;
+}): Promise<BetRecord> {
+  const { client, sender, side, quantity, sign, onStage } = opts;
+
+  const managerId = await ensureManager(client, sender, sign, onStage);
+
+  // deposit only the shortfall (3% buffer for quote drift between render and execution)
+  const estCost = BigInt(Math.ceil(side.askPrice * Number(quantity) * 1.03));
+  const shortfall = estCost > opts.managerBalance ? estCost - opts.managerBalance : 0n;
+
+  onStage("Preparing bet…");
+  const kind = new Transaction();
+  if (shortfall > 0n) {
+    const coins = await client.getCoins({ owner: sender, coinType: DUSDC_TYPE });
+    const usable = coins.data.filter((c) => BigInt(c.balance) > 0n);
+    const total = usable.reduce((s, c) => s + BigInt(c.balance), 0n);
+    if (total < shortfall) {
+      throw new Error(
+        `Not enough dUSDC: need ${Number(shortfall) / 1e6}, wallet has ${Number(total) / 1e6}`,
+      );
+    }
+    const primary = usable[0]!;
+    if (usable.length > 1) {
+      kind.mergeCoins(
+        kind.object(primary.coinObjectId),
+        usable.slice(1).map((c) => kind.object(c.coinObjectId)),
+      );
+    }
+    const [depositCoin] = kind.splitCoins(kind.object(primary.coinObjectId), [
+      kind.pure.u64(shortfall),
+    ]);
+    kind.moveCall({
+      target: `${PREDICT_PACKAGE}::predict_manager::deposit`,
+      typeArguments: [DUSDC_TYPE],
+      arguments: [kind.object(managerId), depositCoin!],
+    });
+  }
+  const key = kind.moveCall({
+    target: `${PREDICT_PACKAGE}::market_key::new`,
+    arguments: [
+      kind.pure.id(side.oracleId),
+      kind.pure.u64(BigInt(side.expiryMs)),
+      kind.pure.u64(BigInt(side.strikeUsd) * 1_000_000_000n),
+      kind.pure.bool(side.isUp),
+    ],
+  });
+  kind.moveCall({
+    target: `${PREDICT_PACKAGE}::predict::mint`,
+    typeArguments: [DUSDC_TYPE],
+    arguments: [
+      kind.object(PREDICT_OBJECT),
+      kind.object(managerId),
+      kind.object(side.oracleId),
+      key,
+      kind.pure.u64(quantity),
+      kind.object(CLOCK),
+    ],
+  });
+
+  onStage("Waiting for your signature…");
+  const digest = await sponsorSignSubmit(kind, sender, sign);
+
+  return {
+    digest,
+    address: sender,
+    oracleId: side.oracleId,
+    expiryMs: side.expiryMs,
+    strikeUsd: side.strikeUsd,
+    isUp: side.isUp,
+    quantity: quantity.toString(),
+    cost: estCost.toString(),
+    placedAt: Date.now(),
+  };
+}
+
+const KEY = "updown:bets:v1";
+
+export function loadBets(address: string): BetRecord[] {
+  try {
+    const all = JSON.parse(localStorage.getItem(KEY) ?? "[]") as BetRecord[];
+    return all.filter((b) => b.address === address).sort((a, b) => b.placedAt - a.placedAt);
+  } catch {
+    return [];
+  }
+}
+
+export function saveBet(record: BetRecord) {
+  const all = JSON.parse(localStorage.getItem(KEY) ?? "[]") as BetRecord[];
+  all.push(record);
+  localStorage.setItem(KEY, JSON.stringify(all.slice(-50)));
+}
