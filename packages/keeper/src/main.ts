@@ -25,7 +25,8 @@ import {
  * for the same gas coins.
  */
 
-// same db as the indexer/api (sqlite local, shared postgres on fly)
+// same db as the indexer/api (Postgres deploy; sqlite fallback only after
+// generating Prisma Client from schema.sqlite.prisma)
 const here = dirname(fileURLToPath(import.meta.url));
 const databaseUrl =
   process.env.DATABASE_URL ?? `file:${resolve(here, "../../indexer/prisma/dev.db")}`;

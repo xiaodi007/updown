@@ -2,8 +2,9 @@ import { PrismaClient } from "@prisma/client";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
-// Local dev: api reads the indexer's sqlite file directly. On fly.io both point
-// at the same postgres DATABASE_URL instead.
+// Deploy: api/indexer/keeper all point at the same Postgres DATABASE_URL.
+// Local sqlite fallback only works after generating Prisma Client from
+// packages/indexer/prisma/schema.sqlite.prisma.
 const here = dirname(fileURLToPath(import.meta.url));
 const defaultSqlite = `file:${resolve(here, "../../indexer/prisma/dev.db")}`;
 

@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "deploy:walrus": "site-builder --context=testnet deploy --epochs 5 out",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "echo 'no web tests yet' && exit 0"

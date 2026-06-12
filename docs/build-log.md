@@ -2,6 +2,16 @@
 
 > One entry per day: shipped / verified / deviations. Newest first.
 
+## D6-D7 prep — Status trust layer + deploy-ready repo (2026-06-13)
+
+- [x] API `/status/summary`: best-effort aggregation over `QuoteAudit`, `VaultSnapshot`, `KeeperRedeem`, `AppUser`, predict-server `/status`, and live vault summary. Failed sources return in `degraded` instead of 500; payload includes lags, NAV diff, quote deviation rows, keeper totals/ledger, real cases, and anomalies.
+- [x] Web `/status`: compact judge-facing dashboard for NAV mirror, fair-vs-ask bars, pipeline lag, keeper ledger, real cases, degraded sources, and anomaly log. Bet/LP footers now link to Status; quote cards expose fair/ask/deviation hover detail.
+- [x] UI clarity pass: `/status` reframed from debug dashboard into judge evidence page with four plain-language verdict cards (price checked, pool matched, data fresh, payouts tracked); raw predict-server JSON moved behind Details. Bet now explicitly labels the current `BTC · 15m` single live DeepBook Predict testnet market instead of implying a missing market picker.
+- [x] Deployment repo prep: Prisma default provider switched to Postgres; sqlite fallback schema preserved as `schema.sqlite.prisma`; Node 22 Dockerfile added; `fly.api.toml` and `fly.worker.toml` added; web static export enabled; Walrus deploy script added.
+- [x] Submission materials: root README with pitch, architecture, engine notes, local/dev/deploy commands; `docs/SUBMISSION.md` with public deploy checklist, 90s demo script, judge wallet prep, and final acceptance pass.
+- [x] Verified: `pnpm -r typecheck`, `pnpm -r test`, backend build, web static build; local API smoke `/healthz`, `/market/current`, `/vault/summary`, `/status/summary`; Browser smoke `/`, `/lp`, `/status` desktop + mobile width, console zero errors. Mobile Status overflow from quote bars was fixed with compressed grid bars.
+- [ ] Live deployment, Walrus publish, fresh-Google e2e, and demo recording remain external-account/manual steps.
+
 ## D5 — Be the House: LP page + honest risk numbers (2026-06-13)
 
 - [x] `core/src/vaultRisk.ts`: `lpLossProbability` (block-bootstrap Monte Carlo over the vault's OWN realized share-price returns — share price = value/supply is flow-invariant, so the series is exactly an LP's experience; `sampleDays` reports how much history backs the number) + `stressTest` (±Nσ spot shock vs the protocol's own `total_max_payout` worst case). 10 new vitest cases (determinism, monotonicity, edge guards); core 30/30.

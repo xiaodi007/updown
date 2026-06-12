@@ -1,0 +1,11 @@
+.git
+.next
+node_modules
+out
+packages/*/dist
+packages/indexer/prisma/*.db
+packages/indexer/prisma/*.db-*
+vendor
+.env
+packages/*/.env
+*.log

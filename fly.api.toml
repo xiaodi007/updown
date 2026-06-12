@@ -1,0 +1,35 @@
+app = "updown-api"
+primary_region = "sjc"
+kill_signal = "SIGINT"
+kill_timeout = "10s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  release_command = "pnpm --filter @updown/indexer db:push"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8787"
+  PREDICT_SERVER = "https://predict-server.testnet.mystenlabs.com"
+  PREDICT_OBJECT = "0xc8736204d12f0a7277c86388a68bf8a194b0a14c5538ad13f22cbd8e2a38028a"
+  SUI_NETWORK = "testnet"
+  DUSDC_DECIMALS = "6"
+  # Set after Walrus deploy:
+  # CORS_ORIGINS = "https://<site>.wal.app,https://<site>.walrus.site"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/healthz"

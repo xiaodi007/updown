@@ -5,6 +5,9 @@
   "description": "One-tap up/down betting + one-click LP on DeepBook Predict — consumer shell, self-built pricing engine. Sui Overflow 2026.",
   "scripts": {
     "build": "pnpm -r --filter './packages/*' build",
+    "build:backend": "pnpm --filter @updown/core build && pnpm --filter @updown/chain build && pnpm --filter @updown/indexer build && pnpm --filter @updown/api build && pnpm --filter @updown/keeper build",
+    "build:web": "pnpm --filter @updown/web build",
+    "db:push": "pnpm --filter @updown/indexer db:push",
     "test": "pnpm -r --filter './packages/*' test",
     "typecheck": "pnpm -r --filter './packages/*' typecheck",
     "format": "prettier --write 'packages/*/src/**/*.ts' 'docs/**/*.md'"

@@ -52,7 +52,7 @@ body {
 .num {
   font-family: var(--font-jetbrains), ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 
 /* skeleton shimmer — calm, no flash */

@@ -412,7 +412,10 @@ export default function LpPage() {
 
       {s && s.flows.length > 0 && <FlowsCard flows={s.flows} />}
 
-      <footer className="mt-auto pt-8 text-center text-xs" style={{ color: "var(--ink-2)" }}>
+      <footer className="mt-auto flex flex-col gap-2 pt-8 text-center text-xs" style={{ color: "var(--ink-2)" }}>
+        <Link href="/status" className="underline">
+          Status — live pricing, vault, and keeper evidence →
+        </Link>
         Every number independently re-priced from on-chain data
       </footer>
     </main>
