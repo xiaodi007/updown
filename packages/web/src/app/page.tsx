@@ -1,12 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import {
-  ConnectButton,
-  useCurrentAccount,
-  useSignTransaction,
-  useSuiClient,
-} from "@mysten/dapp-kit";
+import Link from "next/link";
+import { useCurrentAccount, useSignTransaction, useSuiClient } from "@mysten/dapp-kit";
+import { AccountCorner } from "./account-corner";
 import { loadBets, placeBet, saveBet, type BetRecord, type MarketSide } from "@/lib/bet";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
@@ -114,31 +111,6 @@ function BetButton({
       )}
     </button>
   );
-}
-
-function AccountCorner() {
-  const account = useCurrentAccount();
-  const [copied, setCopied] = useState(false);
-  if (account) {
-    return (
-      <button
-        className="num cursor-pointer rounded-full border px-3 py-1 text-xs transition active:scale-95"
-        style={{
-          borderColor: "var(--border)",
-          color: copied ? "var(--win)" : "var(--ink-2)",
-        }}
-        title={`${account.address} — click to copy`}
-        onClick={async () => {
-          await navigator.clipboard.writeText(account.address);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        }}
-      >
-        {copied ? "copied ✓" : `${account.address.slice(0, 6)}…${account.address.slice(-4)}`}
-      </button>
-    );
-  }
-  return <ConnectButton connectText="Sign in" />;
 }
 
 function PositionList({ bets }: { bets: BetRecord[] }) {
@@ -466,8 +438,14 @@ export default function BetPage() {
 
       <PositionList bets={bets} />
 
-      <footer className="mt-auto pt-8 text-center text-xs" style={{ color: "var(--ink-2)" }}>
-        Every number independently re-priced from on-chain data · Status →
+      <footer
+        className="mt-auto flex flex-col gap-2 pt-8 text-center text-xs"
+        style={{ color: "var(--ink-2)" }}
+      >
+        <Link href="/lp" className="underline">
+          Be the House — supply the pool, earn the spread →
+        </Link>
+        <span>Every number independently re-priced from on-chain data</span>
       </footer>
     </main>
   );

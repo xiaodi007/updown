@@ -2,6 +2,16 @@
 
 > One entry per day: shipped / verified / deviations. Newest first.
 
+## D5 — Be the House: LP page + honest risk numbers (2026-06-13)
+
+- [x] `core/src/vaultRisk.ts`: `lpLossProbability` (block-bootstrap Monte Carlo over the vault's OWN realized share-price returns — share price = value/supply is flow-invariant, so the series is exactly an LP's experience; `sampleDays` reports how much history backs the number) + `stressTest` (±Nσ spot shock vs the protocol's own `total_max_payout` worst case). 10 new vitest cases (determinism, monotonicity, edge guards); core 30/30.
+- [x] api `/vault/summary` extended (additive): `risk` (lossProb/quantiles/sampleDays + stress) computed from VaultSnapshot share-price series (1,431 rows @20s by now) + latest QuoteAudit forward/ivAtm; `flows` from predict-server `/predicts/:id/vault/performance?range=ALL` (VaultSnapshot-diff fallback); 60s in-process cache. Live numbers: lossProb7d 0% (0.39d sample, labeled), ±5σ = ±9-10%, worst-case extra loss ≈ $1.1k vs $1.01M pool → ~590× covered.
+- [x] LP signing flow: sponsor allowlist + `predict::supply`/`predict::withdraw` + `TransferObjects` kind (supply/withdraw return a coin that must travel back to sender; sponsor assets never enter the kind — threat model still gas-burning, not theft). `web/src/lib/lp.ts` mirrors bet.ts's sponsor→sign→submit with merge→split-exact coin handling for dUSDC and PLP.
+- [x] `/lp` page (Next App Router): one-liner + 4 honest cards (pool value / open-bets-could-win / chance-you're-down-7d / withdrawable-now) + ±5σ stress sentence + supply/withdraw panel (chips→input, max, share preview, digest link) + pool track record (all-time share-price sparkline + recent flow rows). Bet page footer links over; `AccountCorner` extracted shared.
+- [x] Verified: `pnpm -r typecheck` 6/6; **direct LP round trip** (lp-probe: supply 1 dUSDC → 0.997747 PLP → withdraw → 0.999999 back, loss = 1 µunit rounding); **sponsored LP round trip as a non-sponsor sender** (funny-euclase: faucet 20 → sponsored supply success → sponsored withdraw success → 19.999999); allowlist negative still 403; AppUser registry picked up both touchpoints; preview screenshots light+dark clean, console zero errors.
+- Gotcha: fullnode coin index lags `signAndExecuteTransaction` — `waitForTransaction` + poll-for-coins before building the follow-up tx, and the web panel waits ~1.5s before re-reading balances.
+- Note: PLP is **non-generic** (`…::plp::PLP`, one shared LP pool across quote assets), decimals 6; supply/withdraw take the quote asset as the single type argument.
+
 ## D4-4 — settlement keeper: hands-free payout (2026-06-13)
 
 - [x] `@updown/keeper` live (replaces placeholder): 10s loop scans AppUser registry (+ `KEEPER_EXTRA_MANAGERS`) → finds settled-oracle winning positions via the indexer `Oracle` table → `market_key::new` + `predict::redeem_permissionless` per position → `KeeperRedeem` ledger row (`redeemed`/`raced`/`error`). Raced = success for the user (D2 semantics: payout reaches their manager either way); transient errors get exponential backoff, a diagnostic row at 3 attempts, never a hot loop.

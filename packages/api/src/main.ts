@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import { findManagerIds, managerBalance, managerPositions } from "@updown/chain";
+import { lpLossProbability, stressTest } from "@updown/core";
 import { prisma, touchAppUser } from "./db.js";
 import { faucet, sponsorAddress, sponsorTransaction, submitSponsored } from "./sponsor.js";
 
@@ -85,13 +86,114 @@ app.get("/market/current", async (_req, reply) => {
   };
 });
 
-/** Be-the-House screen: latest vault snapshot, honest numbers only. */
+/**
+ * Be-the-House screen: latest vault snapshot + the honest risk numbers.
+ * Monte Carlo resamples OUR dense share-price observations (20s cadence,
+ * `sampleDays` says how much history backs it); flows are the protocol's
+ * own performance series. Heavy bits cached 60s.
+ */
+const SERVER = process.env.PREDICT_SERVER ?? "https://predict-server.testnet.mystenlabs.com";
+const PREDICT_ID =
+  process.env.PREDICT_OBJECT ??
+  "0xc8736204d12f0a7277c86388a68bf8a194b0a14c5538ad13f22cbd8e2a38028a";
+
+interface FlowPoint {
+  tMs: number;
+  sharePrice: number;
+  vaultValueUsd: number;
+}
+
+let riskCache: { at: number; risk: unknown; flows: FlowPoint[] } | null = null;
+
+async function vaultRiskAndFlows(): Promise<{ risk: unknown; flows: FlowPoint[] }> {
+  if (riskCache && Date.now() - riskCache.at < 60_000) return riskCache;
+
+  // 1) loss probability from our own dense share-price series
+  let risk: unknown = null;
+  try {
+    const snaps = await prisma.vaultSnapshot.findMany({
+      where: { vaultValue: { not: null }, plpTotalSupply: { not: null } },
+      orderBy: { id: "desc" },
+      take: 4000,
+      select: { fetchedAt: true, vaultValue: true, plpTotalSupply: true },
+    });
+    const series = snaps
+      .map((s) => ({
+        tMs: s.fetchedAt.getTime(),
+        sharePrice: Number(s.vaultValue) / Number(s.plpTotalSupply),
+      }))
+      .filter((p) => Number.isFinite(p.sharePrice) && p.sharePrice > 0);
+    const mc = lpLossProbability(series, { horizonDays: 7, paths: 4000, seed: 42 });
+
+    const [audit, snap] = await Promise.all([
+      prisma.quoteAudit.findFirst({ orderBy: { id: "desc" } }),
+      prisma.vaultSnapshot.findFirst({ orderBy: { id: "desc" } }),
+    ]);
+    const stress =
+      audit && snap
+        ? stressTest({
+            spotUsd: audit.forward,
+            sigmaAnnual: audit.ivAtm ?? 0.5,
+            horizonDays: 1,
+            vaultValueUsd: Number(snap.vaultValue ?? 0) / 1e6,
+            totalMtmUsd: Number(snap.totalMtm ?? 0) / 1e6,
+            totalMaxPayoutUsd: Number(snap.totalMaxPayout ?? 0) / 1e6,
+          })
+        : null;
+    risk = { ...mc, stress };
+  } catch (err) {
+    // not enough history yet — page shows "accumulating"
+    risk = { unavailable: (err as Error).message };
+  }
+
+  // 2) flows: the protocol's own performance series (newest last)
+  let flows: FlowPoint[] = [];
+  try {
+    const res = await fetch(`${SERVER}/predicts/${PREDICT_ID}/vault/performance?range=ALL`, {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (res.ok) {
+      const body = (await res.json()) as {
+        points?: Array<{ timestamp_ms: number; share_price: number; vault_value: number }>;
+      };
+      flows = (body.points ?? []).slice(-60).map((p) => ({
+        tMs: p.timestamp_ms,
+        sharePrice: p.share_price,
+        vaultValueUsd: p.vault_value / 1e6,
+      }));
+    }
+  } catch {
+    // fallback below
+  }
+  if (flows.length === 0) {
+    // server unavailable — derive a sparse trail from our snapshots
+    const snaps = await prisma.vaultSnapshot.findMany({
+      where: { vaultValue: { not: null }, plpTotalSupply: { not: null } },
+      orderBy: { id: "desc" },
+      take: 1800,
+      select: { fetchedAt: true, vaultValue: true, plpTotalSupply: true },
+    });
+    flows = snaps
+      .filter((_, i) => i % 30 === 0) // ~10min spacing
+      .map((s) => ({
+        tMs: s.fetchedAt.getTime(),
+        sharePrice: Number(s.vaultValue) / Number(s.plpTotalSupply),
+        vaultValueUsd: Number(s.vaultValue) / 1e6,
+      }))
+      .reverse();
+  }
+
+  riskCache = { at: Date.now(), risk, flows };
+  return riskCache;
+}
+
 app.get("/vault/summary", async (_req, reply) => {
   const v = await prisma.vaultSnapshot.findFirst({ orderBy: { id: "desc" } });
   if (!v) return reply.code(503).send({ error: "no vault data" });
   const num = (s: string | null) => (s === null ? null : Number(s) / 1e6);
   const value = num(v.vaultValue);
   const maxPayout = num(v.totalMaxPayout);
+  const { risk, flows } = await vaultRiskAndFlows();
   return {
     fetchedAt: v.fetchedAt,
     vaultValueUsd: value,
@@ -101,6 +203,8 @@ app.get("/vault/summary", async (_req, reply) => {
     availableWithdrawalUsd: num(v.availableWithdrawal),
     plpSupply: num(v.plpTotalSupply),
     worstCasePayoutPct: value && maxPayout ? +((maxPayout / value) * 100).toFixed(2) : null,
+    risk,
+    flows,
   };
 });
 

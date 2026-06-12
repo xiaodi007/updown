@@ -23,9 +23,14 @@ const ALLOWED_MOVE_CALLS = new Set([
   `${PKG}::predict::redeem_range`,
   `${PKG}::predict::redeem_permissionless`,
   `${PKG}::market_key::new`,
+  // D5 LP flow — supply/withdraw return a coin that must travel back to sender
+  `${PKG}::predict::supply`,
+  `${PKG}::predict::withdraw`,
 ]);
-// non-MoveCall commands needed by the bet flow
-const ALLOWED_KINDS = new Set(["SplitCoins", "MergeCoins", "MoveCall"]);
+// non-MoveCall commands needed by the bet + LP flows. TransferObjects only
+// moves sender-owned outputs (sponsor assets never enter the kind), so the
+// threat model stays gas-burning, not theft.
+const ALLOWED_KINDS = new Set(["SplitCoins", "MergeCoins", "MoveCall", "TransferObjects"]);
 
 export interface ValidationResult {
   ok: boolean;

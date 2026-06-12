@@ -23,3 +23,13 @@ export {
   formatUnits,
   assessQuote,
 } from "./quote.js";
+export {
+  type SharePricePoint,
+  type LossProbParams,
+  type LossProbResult,
+  type StressParams,
+  type StressResult,
+  barLogReturns,
+  lpLossProbability,
+  stressTest,
+} from "./vaultRisk.js";

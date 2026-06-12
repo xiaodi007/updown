@@ -41,11 +41,11 @@ D1-D4 主链路已经推进到真实用户下注：核心定价、indexer/audit�
 4. ✅ keeper：AppUser 注册表 → 结算 oracle 赢面扫描 → `redeem_permissionless`（逐仓位、失败隔离）→ KeeperRedeem 台账（redeemed/raced/error）
 5. ✅ 验证：首单真链路通过；keeper e2e 双边对冲单已触发（结算后自动到账/raced 结果见 build-log D4-4）
 
-**D5（6-14）— Be the House**
-1. core: PLP 亏本概率 Monte Carlo（按近 7 天已实现波动重采样）+ ±5σ 压测函数化
-2. api: `/vault/honest` 或扩展 `/vault/summary`（4 个诚实数字 + 近期池子真实赚亏流水）
-3. web: LP 页（一句话 + 4 数字 + 流水 + supply/withdraw 签名流，复用 sponsor allowlist）
-4. ✅ 验证：存→取 e2e；数字与 /vault/summary 对账
+**D5（6-14，提前于 6-13 完成）— Be the House**
+1. ✅ core: `vaultRisk.ts` —— 亏本概率 Monte Carlo（bootstrap 金库自身份额净值已实现收益，`sampleDays` 诚实标注）+ ±5σ 压测函数化；新增 10 测试
+2. ✅ api: 扩展 `/vault/summary`（risk + flows，流水透传 server `/vault/performance`，60s cache）
+3. ✅ web: `/lp` 页（一句话 + 4 数字卡 + ±5σ 压测句 + supply/withdraw 面板 + track record sparkline）；allowlist 放行 supply/withdraw/TransferObjects
+4. ✅ 验证：直签 + sponsor 流双路 e2e 存→取（往返损耗 1 µunit）；403 负例仍通过；亮/暗截图 console 零错误
 
 **D6（6-15）— Status 页 + 打磨 pass**
 1. Status 页四块：server↔链上 NAV 互核曲线、fair-vs-ask 偏离分布、管线落后度（server /status 透传）、异常日志
