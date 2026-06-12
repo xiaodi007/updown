@@ -20,9 +20,15 @@ importers:
       '@fastify/cors':
         specifier: ^11.0.0
         version: 11.2.0
+      '@mysten/sui':
+        specifier: ^2.17.0
+        version: 2.17.0(typescript@5.9.3)
       '@prisma/client':
         specifier: ^6.10.1
         version: 6.19.3(prisma@6.19.3)(typescript@5.9.3)
+      '@updown/chain':
+        specifier: workspace:^
+        version: link:../chain
       '@updown/core':
         specifier: workspace:^
         version: link:../core

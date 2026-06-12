@@ -2,6 +2,13 @@
 
 > One entry per day: shipped / verified / deviations. Newest first.
 
+## D4-2b — backend gas sponsorship live (2026-06-13)
+
+- [x] `api/src/sponsor.ts`: `/tx/sponsor` (move-call **allowlist**: predict create_manager/deposit/mint/redeem×3/market_key::new + SplitCoins/MergeCoins only; 0.05 SUI budget cap; serialized gas-coin queue) · `/tx/submit` (dual-sig execute) · `/faucet` (20 dUSDC, 1h cooldown, balance-capped).
+- [x] Smoke PASS: allowed kind → 200 sponsored bytes+sig; **same-package non-allowlisted function → 403**. Threat model writeup goes in README (remote-signer-in-miniature narrative).
+- [x] zkLogin user #1 (owner): `0xada10433…5734`, funded 30 dUSDC. Login click-through confirmed working after redirect fix (port pinned 3000 + redirectUrl=origin).
+- Gotcha: dev-up down→up can race EADDRINUSE on :8787 (kill is async) — free port before restart; queue a dev-up fix if it recurs.
+
 ## D4-2a — zkLogin wired (2026-06-13)
 
 - [x] `@mysten/dapp-kit` 1.0.6 + `@mysten/enoki` 1.0.8 (sui-v2 era). `registerEnokiWallets` (Google) inside SuiClientProvider context; ConnectButton in header; autoConnect on.

@@ -1,9 +1,12 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import { prisma } from "./db.js";
+import { faucet, sponsorAddress, sponsorTransaction, submitSponsored } from "./sponsor.js";
 
 const app = Fastify({ logger: false });
 await app.register(cors, { origin: true });
+
+console.log(`sponsor: ${sponsorAddress}`);
 
 const PORT = Number(process.env.PORT ?? 8787);
 const FRESH_MS = 90_000; // quote older than this = stale → UI disables buttons
@@ -113,6 +116,52 @@ app.get("/audit/recent", async () => {
     deviationBps: Math.round(r.deviationBps),
     expensive: r.expensive,
   }));
+});
+
+interface SponsorBody {
+  sender: string;
+  txKindB64: string;
+}
+app.post("/tx/sponsor", async (req, reply) => {
+  const { sender, txKindB64 } = req.body as SponsorBody;
+  if (!/^0x[0-9a-f]{64}$/.test(sender ?? "") || !txKindB64) {
+    return reply.code(400).send({ error: "bad request" });
+  }
+  try {
+    return await sponsorTransaction(sender, txKindB64);
+  } catch (err) {
+    const e = err as Error & { statusCode?: number };
+    return reply.code(e.statusCode ?? 500).send({ error: e.message });
+  }
+});
+
+interface SubmitBody {
+  txBytesB64: string;
+  signatures: string[];
+}
+app.post("/tx/submit", async (req, reply) => {
+  const { txBytesB64, signatures } = req.body as SubmitBody;
+  if (!txBytesB64 || !Array.isArray(signatures) || signatures.length === 0) {
+    return reply.code(400).send({ error: "bad request" });
+  }
+  try {
+    return await submitSponsored(txBytesB64, signatures);
+  } catch (err) {
+    return reply.code(500).send({ error: (err as Error).message });
+  }
+});
+
+app.post("/faucet", async (req, reply) => {
+  const { address } = req.body as { address: string };
+  if (!/^0x[0-9a-f]{64}$/.test(address ?? "")) {
+    return reply.code(400).send({ error: "bad address" });
+  }
+  try {
+    return await faucet(address);
+  } catch (err) {
+    const e = err as Error & { statusCode?: number };
+    return reply.code(e.statusCode ?? 500).send({ error: e.message });
+  }
 });
 
 app
