@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessQuote, decomposeQuote, formatUnits } from "./quote.js";
+import { assessQuote, decomposeQuote, expensiveThresholdBps, formatUnits } from "./quote.js";
 
 describe("decomposeQuote", () => {
   // Live numbers from the D1 reconciliation probe: 10 dUSDC payout cost 6.407322
@@ -50,5 +50,30 @@ describe("assessQuote", () => {
   it("handles degenerate fair values", () => {
     expect(assessQuote(0.5, 0).expensive).toBe(false);
     expect(Number.isNaN(assessQuote(0.5, 0).deviationBps)).toBe(true);
+  });
+});
+
+describe("expensiveThresholdBps tiers", () => {
+  it("uses 150bps with >10min runway", () => {
+    expect(expensiveThresholdBps(601)).toBe(150);
+    expect(expensiveThresholdBps(3600)).toBe(150);
+  });
+
+  it("uses 300bps between 5 and 10 minutes", () => {
+    expect(expensiveThresholdBps(600)).toBe(300);
+    expect(expensiveThresholdBps(300)).toBe(300);
+  });
+
+  it("uses 600bps under 5 minutes", () => {
+    expect(expensiveThresholdBps(299)).toBe(600);
+    expect(expensiveThresholdBps(10)).toBe(600);
+  });
+
+  it("258bps quote: expensive at 12min, fine at 7min (tier behavior end-to-end)", () => {
+    const far = assessQuote(0.6407, 0.6246, { secondsToExpiry: 720 });
+    const near = assessQuote(0.6407, 0.6246, { secondsToExpiry: 420 });
+    expect(far.expensive).toBe(true);
+    expect(near.expensive).toBe(false);
+    expect(expensiveThresholdBps(undefined)).toBe(150);
   });
 });

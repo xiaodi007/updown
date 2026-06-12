@@ -41,6 +41,7 @@ export async function auditPass(): Promise<number> {
   const ivAtm = impliedVol(params, 0, secondsToExpiry);
   const strikeUsd = Math.round(forward / 100) * 100;
   const strike = BigInt(strikeUsd) * BigInt(FLOAT_SCALING);
+  const passId = `${now}-${oracle.oracleId.slice(2, 10)}`;
 
   let written = 0;
   for (const isUp of [true, false]) {
@@ -53,9 +54,10 @@ export async function auditPass(): Promise<number> {
         isUp,
         quantity: AUDIT_QUANTITY,
       });
-      const fairness = assessQuote(q.askPrice, fair);
+      const fairness = assessQuote(q.askPrice, fair, { secondsToExpiry });
       await prisma.quoteAudit.create({
         data: {
+          passId,
           oracleId: oracle.oracleId,
           expiryMs: oracle.expiryMs,
           strikeUsd,

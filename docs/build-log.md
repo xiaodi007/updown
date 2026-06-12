@@ -2,13 +2,19 @@
 
 > One entry per day: shipped / verified / deviations. Newest first.
 
+## D4-1 — pairing + tiered thresholds (2026-06-13 early)
+
+- [x] `QuoteAudit.passId` — UP/DOWN written per audit pass; api `/market/current` serves only complete pairs (pre-passId fallback kept). Verified live: sum of asks 101.93%, both sides same forward.
+- [x] `expensiveThresholdBps` tiers (>10min 150 / 5-10min 300 / <5min 600bps) wired through audit loop; core **20/20 tests**. Verified live: 206s-to-expiry market no longer false-flags; page screenshot clean (vol 94% market, sane 38/64 split).
+- [x] Daemons migrated to `ops/dev-up.sh` (pidfiles, up/down/status).
+
 ## Acceptance audit — 2026-06-12 late evening
 
 - Health check: indexer + api daemons alive; /market/current fresh (up+down ask = 100.8%); web preview-verified, console clean.
 - Data accumulated: 3,822 oracles · 846 SVI · 588 spot · 150 quote-audit rows · 141 vault snapshots.
 - ⚠️ Insight: **64% of audit rows flag expensive (>150bps)** — static threshold too tight near expiry (spreads widen by design). D4: time-to-expiry-tiered thresholds in `assessQuote` (e.g. >10min:150 / 5-10min:300 / <5min:600bps), else the protection hint cries wolf.
 - Gaps found & queued (full list in docs/PLAN.md §三): UP/DOWN pairing across audit passes (passId fix), zkLogin gas source decision (Enoki sponsorship vs backend gas-owner), event-driven keeper, daemon persistence (ops/dev-up.sh added), vendor/ git-ignored + fetch script, PWA manifest + icons added.
-- Solidified this batch: first git commit, docs/PLAN.md refreshed to revised D4-D8, .env.example for chain, dev-up.sh.
+- Solidified this batch: **first commit `d2ca3d5`** (71 files; amended once to untrack a stray `prisma/prisma/dev.db` — Prisma CLI resolves sqlite paths relative to the schema dir while the runtime client resolves relative to cwd, producing two db files; `.gitignore` now blanket `*.db`), docs/PLAN.md refreshed to revised D4-D8, chain/.env.example, ops/dev-up.sh (up/down/status), ops/fetch-vendor.sh, PWA manifest + placeholder icons (manifest verified serving in preview).
 
 ## D3 (pulled into 06-12 evening) — web skeleton + api live
 

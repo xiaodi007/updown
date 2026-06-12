@@ -22,20 +22,36 @@ app.get("/market/current", async (_req, reply) => {
   });
   if (!oracle) return reply.code(503).send({ error: "no active market" });
 
-  const [up, down, spot] = await Promise.all([
-    prisma.quoteAudit.findFirst({
-      where: { oracleId: oracle.oracleId, isUp: true },
+  // pair UP/DOWN from the SAME audit pass — mixing passes lets forward drift
+  // between sides (probabilities stop summing to ~1)
+  const [recent, spot] = await Promise.all([
+    prisma.quoteAudit.findMany({
+      where: { oracleId: oracle.oracleId },
       orderBy: { id: "desc" },
-    }),
-    prisma.quoteAudit.findFirst({
-      where: { oracleId: oracle.oracleId, isUp: false },
-      orderBy: { id: "desc" },
+      take: 8,
     }),
     prisma.spotPrice.findFirst({
       where: { oracleId: oracle.oracleId },
       orderBy: { id: "desc" },
     }),
   ]);
+  let up: (typeof recent)[number] | null = null;
+  let down: (typeof recent)[number] | null = null;
+  for (const row of recent) {
+    const pass = recent.filter((r) => r.passId === row.passId && r.passId !== "");
+    const u = pass.find((r) => r.isUp);
+    const d = pass.find((r) => !r.isUp);
+    if (u && d) {
+      up = u;
+      down = d;
+      break;
+    }
+  }
+  // fallback for pre-passId rows
+  if (!up || !down) {
+    up = recent.find((r) => r.isUp) ?? null;
+    down = recent.find((r) => !r.isUp) ?? null;
+  }
 
   const quoteAge = up ? now - up.fetchedAt.getTime() : null;
   const stale = quoteAge === null || quoteAge > FRESH_MS;

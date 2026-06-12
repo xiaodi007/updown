@@ -55,6 +55,7 @@ model SpotPrice {
 model QuoteAudit {
   id           Int      @id @default(autoincrement())
   fetchedAt    DateTime @default(now())
+  passId       String   @default("")
   oracleId     String
   expiryMs     BigInt
   strikeUsd    Int
@@ -71,6 +72,7 @@ model QuoteAudit {
 
   @@index([oracleId, fetchedAt])
   @@index([fetchedAt])
+  @@index([passId])
 }
 
 model VaultSnapshot {

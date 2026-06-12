@@ -18,6 +18,7 @@ export {
   type DecomposedQuote,
   type QuoteFairness,
   EXPENSIVE_THRESHOLD_BPS,
+  expensiveThresholdBps,
   decomposeQuote,
   formatUnits,
   assessQuote,

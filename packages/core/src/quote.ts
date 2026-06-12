@@ -56,15 +56,30 @@ export interface QuoteFairness {
 
 export const EXPENSIVE_THRESHOLD_BPS = 150;
 
+/**
+ * Time-tiered expensive threshold: spreads widen near expiry BY DESIGN (fee ramp),
+ * so a flat threshold cries wolf (measured 64% flag rate on testnet with flat 150).
+ *   > 10 min: 150bps · 5–10 min: 300bps · < 5 min: 600bps
+ */
+export function expensiveThresholdBps(secondsToExpiry?: number): number {
+  if (secondsToExpiry === undefined || !Number.isFinite(secondsToExpiry)) {
+    return EXPENSIVE_THRESHOLD_BPS;
+  }
+  if (secondsToExpiry > 600) return 150;
+  if (secondsToExpiry >= 300) return 300;
+  return 600;
+}
+
 /** Compare a protocol ask price (cost/quantity in [0,1]) against our fair price. */
 export function assessQuote(
   askPrice: number,
   fair: number,
-  thresholdBps = EXPENSIVE_THRESHOLD_BPS,
+  opts: { thresholdBps?: number; secondsToExpiry?: number } = {},
 ): QuoteFairness {
   if (!(fair > 0) || !(fair < 1)) {
     return { deviationBps: NaN, expensive: false, fair };
   }
+  const threshold = opts.thresholdBps ?? expensiveThresholdBps(opts.secondsToExpiry);
   const deviationBps = ((askPrice - fair) / fair) * 10_000;
-  return { deviationBps, expensive: deviationBps > thresholdBps, fair };
+  return { deviationBps, expensive: deviationBps > threshold, fair };
 }
