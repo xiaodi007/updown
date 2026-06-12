@@ -2,6 +2,16 @@
 
 > One entry per day: shipped / verified / deviations. Newest first.
 
+## D4-3 — real bet flow + position reconciliation (2026-06-13)
+
+- [x] Bet flow is live for zkLogin users through backend gas sponsorship: ensure/create `PredictManager`, deposit shortfall, `market_key::new`, `predict::mint`, dual-sig submit.
+- [x] First user e2e verified: Google zkLogin owner address `0xada10433…5734` placed real UP bets. Chain observation: two same-market UP mints, each 5 dUSDC payout, later redeemed together by a keeper as 10 dUSDC.
+- [x] Reconciliation fix: duplicate-looking lower position rows were not a pure UI duplicate. The product model is now "many fills aggregate into one position": chain summary shows `cost=6.819864`, `quantity=10.000000`, `status=redeemed`, latest manager `0x1d0b…3cef`, balance `10.585842`.
+- [x] API read model hardened: `/user/:address/context` matches owner/sender case-insensitively and picks newest manager; new `/user/:address/positions?fresh=1` aggregates all manager position summaries by market key.
+- [x] Web display hardened: confirm button locks immediately, local `updown:bets:v1` records dedupe by digest, new fills read `PositionMinted.cost/quantity`, and the position list prefers chain-aggregated `open/redeemed/settling` state with local storage only as a lag fallback.
+- [x] Verification: `pnpm -r typecheck`; local API with Node 20+ returned the expected context + single aggregated position for `0xada10433…5734`; web preview rendered cleanly with zero console errors.
+- Gotcha: default system Node 18.16 cannot run Fastify 5 here (`diagnostics_channel.tracingChannel` missing). Use Node 20+ for api/worker dev and deploy.
+
 ## D4-2b — backend gas sponsorship live (2026-06-13)
 
 - [x] `api/src/sponsor.ts`: `/tx/sponsor` (move-call **allowlist**: predict create_manager/deposit/mint/redeem×3/market_key::new + SplitCoins/MergeCoins only; 0.05 SUI budget cap; serialized gas-coin queue) · `/tx/submit` (dual-sig execute) · `/faucet` (20 dUSDC, 1h cooldown, balance-capped).

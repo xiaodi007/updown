@@ -153,10 +153,18 @@ function PositionList({ bets }: { bets: BetRecord[] }) {
       {bets.slice(0, 4).map((b) => {
         const left = Math.max(0, Math.floor((b.expiryMs - Date.now()) / 1000));
         const live = left > 0;
+        const href = b.digest.startsWith("position:")
+          ? `https://suiscan.xyz/testnet/object/${b.managerId}`
+          : `https://suiscan.xyz/testnet/tx/${b.digest}`;
+        const status = live
+          ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`
+          : b.status === "redeemed"
+            ? "redeemed"
+            : (b.status ?? "settling…");
         return (
           <a
             key={b.digest}
-            href={`https://suiscan.xyz/testnet/tx/${b.digest}`}
+            href={href}
             target="_blank"
             rel="noreferrer"
             className="flex items-center justify-between rounded-[var(--radius-card)] border px-4 py-3 text-sm"
@@ -164,20 +172,49 @@ function PositionList({ bets }: { bets: BetRecord[] }) {
           >
             <span style={{ color: b.isUp ? "var(--win)" : "var(--loss)" }}>
               {b.isUp ? "Up" : "Down"} ${b.strikeUsd.toLocaleString()}
+              {(b.fills ?? 1) > 1 && (
+                <span
+                  className="ml-1 text-xs"
+                  style={{ color: "var(--ink-2)" }}
+                >
+                  x{b.fills}
+                </span>
+              )}
             </span>
             <span className="num" style={{ color: "var(--ink-2)" }}>
               {fmtUnits(b.cost)} → {fmtUnits(b.quantity)}
             </span>
             <span className="num text-xs" style={{ color: "var(--ink-2)" }}>
-              {live
-                ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`
-                : "settling…"}
+              {status}
             </span>
           </a>
         );
       })}
     </section>
   );
+}
+
+function positionKey(b: BetRecord) {
+  return [b.oracleId, b.expiryMs, b.strikeUsd, b.isUp ? "up" : "down"].join(":");
+}
+
+function mergeDisplayBets(local: BetRecord[], chain: BetRecord[]) {
+  const byPosition = new Map(local.map((b) => [positionKey(b), b]));
+  for (const row of chain) {
+    const prev = byPosition.get(positionKey(row));
+    if (!prev || row.placedAt >= prev.placedAt) byPosition.set(positionKey(row), row);
+  }
+  return [...byPosition.values()].sort((a, b) => b.placedAt - a.placedAt);
+}
+
+async function loadChainBets(address: string): Promise<BetRecord[]> {
+  const res = await fetch(`${API}/user/${address}/positions?fresh=1`);
+  const json = (await res.json()) as BetRecord[] | { error?: string };
+  if (!res.ok || !Array.isArray(json)) {
+    const message = Array.isArray(json) ? `api ${res.status}` : (json.error ?? `api ${res.status}`);
+    throw new Error(message);
+  }
+  return json;
 }
 
 const CHIPS = [5, 10, 25] as const;
@@ -205,11 +242,16 @@ function BetPanel({
   const cost = q.askPrice * payout;
 
   const confirm = async () => {
+    if (stage !== null) return;
+    setStage("Checking account…");
     setError(null);
     try {
-      const ctx = await fetch(`${API}/user/${account.address}/context`).then(
-        (r) => r.json() as Promise<{ managerBalance: string }>,
-      );
+      const res = await fetch(`${API}/user/${account.address}/context`);
+      const ctx = (await res.json()) as {
+        managerBalance: string;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(ctx.error ?? `api ${res.status}`);
       const rec = await placeBet({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         client: client as any,
@@ -244,10 +286,18 @@ function BetPanel({
       style={{ background: "var(--surface)", borderColor: "var(--border)" }}
     >
       <div className="flex items-baseline justify-between">
-        <span className="font-medium" style={{ color: side === "up" ? "var(--win)" : "var(--loss)" }}>
+        <span
+          className="font-medium"
+          style={{ color: side === "up" ? "var(--win)" : "var(--loss)" }}
+        >
           Bet {side === "up" ? "Up" : "Down"} · ${q.strikeUsd.toLocaleString()}
         </span>
-        <button className="text-xs" style={{ color: "var(--ink-2)" }} onClick={onCancel}>
+        <button
+          className="text-xs disabled:opacity-50"
+          style={{ color: "var(--ink-2)" }}
+          onClick={onCancel}
+          disabled={stage !== null}
+        >
           cancel
         </button>
       </div>
@@ -256,6 +306,7 @@ function BetPanel({
           <button
             key={c}
             onClick={() => setPayout(c)}
+            disabled={stage !== null}
             className="num flex-1 rounded-[var(--radius-btn)] border px-3 py-2 text-sm"
             style={{
               borderColor: payout === c ? "var(--accent)" : "var(--border)",
@@ -267,7 +318,8 @@ function BetPanel({
         ))}
       </div>
       <p className="num text-sm">
-        Pay ~{cost.toFixed(2)} → win back {payout.toFixed(2)} · Max loss {cost.toFixed(2)}
+        Pay ~{cost.toFixed(2)} → win back {payout.toFixed(2)} · Max loss{" "}
+        {cost.toFixed(2)}
       </p>
       {error && (
         <p className="text-xs" style={{ color: "var(--loss)" }}>
@@ -317,7 +369,15 @@ export default function BetPage() {
   const [selected, setSelected] = useState<"up" | "down" | null>(null);
   const [bets, setBets] = useState<BetRecord[]>([]);
   const refreshBets = useCallback(() => {
-    if (account) setBets(loadBets(account.address));
+    if (!account) {
+      setBets([]);
+      return;
+    }
+    const local = loadBets(account.address);
+    setBets(local);
+    void loadChainBets(account.address)
+      .then((chain) => setBets(mergeDisplayBets(local, chain)))
+      .catch(() => {});
   }, [account]);
   useEffect(refreshBets, [refreshBets]);
 

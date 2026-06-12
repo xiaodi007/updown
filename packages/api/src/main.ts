@@ -122,30 +122,165 @@ app.get("/audit/recent", async () => {
  * User context for the bet flow: their PredictManager (if any) + balances.
  * Manager list comes from predict-server (filtered by creator), cached 30s.
  */
-const managerCache = new Map<string, { at: number; managerId: string | null }>();
+const managerCache = new Map<string, { at: number; managerIds: string[] }>();
 const SERVER = process.env.PREDICT_SERVER ?? "https://predict-server.testnet.mystenlabs.com";
 
-async function findManager(address: string, fresh = false): Promise<string | null> {
-  const hit = managerCache.get(address);
-  if (!fresh && hit && Date.now() - hit.at < 30_000) return hit.managerId;
-  if (fresh && hit?.managerId) return hit.managerId; // a found manager never goes away
-  let managerId: string | null = null;
+function managerIdOf(row: Record<string, unknown>): string | null {
+  const value = row.manager_id ?? row.predict_manager_id ?? row.id;
+  return typeof value === "string" && /^0x[0-9a-f]{64}$/i.test(value)
+    ? value
+    : null;
+}
+
+function rowTime(row: Record<string, unknown>): number {
+  const value = row.checkpoint_timestamp_ms ?? row.timestamp_ms ?? row.created_at;
+  if (typeof value === "number") return value;
+  if (typeof value === "string") return Number(value) || 0;
+  return 0;
+}
+
+async function findManagers(address: string, fresh = false): Promise<string[]> {
+  const key = address.toLowerCase();
+  const hit = managerCache.get(key);
+  if (!fresh && hit && Date.now() - hit.at < 30_000) return hit.managerIds;
+  let managerIds: string[] = [];
   try {
-    const res = await fetch(`${SERVER}/managers`, { signal: AbortSignal.timeout(20000) });
+    const res = await fetch(`${SERVER}/managers`, {
+      signal: AbortSignal.timeout(20000),
+    });
     if (res.ok) {
       const rows = (await res.json()) as Array<Record<string, unknown>>;
-      const mine = rows.find(
-        (r) =>
-          (r.sender === address || r.owner === address) &&
-          (r.manager_id ?? r.predict_manager_id ?? r.id),
+      const matches = rows
+        .filter(
+          (r) =>
+            (String(r.sender ?? "").toLowerCase() === key ||
+              String(r.owner ?? "").toLowerCase() === key) &&
+            managerIdOf(r),
+        )
+        .sort((a, b) => rowTime(b) - rowTime(a));
+      managerIds = Array.from(
+        new Set(matches.map(managerIdOf).filter((id) => id !== null)),
       );
-      if (mine) managerId = String(mine.manager_id ?? mine.predict_manager_id ?? mine.id);
     }
   } catch {
-    // fall through with null — client treats as "no manager yet"
+    // fall through with [] — client treats as "no manager yet"
   }
-  managerCache.set(address, { at: Date.now(), managerId });
-  return managerId;
+  managerCache.set(key, { at: Date.now(), managerIds });
+  return managerIds;
+}
+
+async function findManager(
+  address: string,
+  fresh = false,
+): Promise<string | null> {
+  return (await findManagers(address, fresh))[0] ?? null;
+}
+
+async function managerBalance(managerId: string): Promise<string> {
+  try {
+    const res = await fetch(`${SERVER}/managers/${managerId}/summary`, {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (res.ok) {
+      const s = (await res.json()) as { trading_balance?: number | string };
+      return String(s.trading_balance ?? "0");
+    }
+  } catch {
+    // leave zero — mint will fail loudly if actually insufficient
+  }
+  return "0";
+}
+
+function baseUnitString(value: unknown): string {
+  if (typeof value === "string" && /^\d+$/.test(value)) return value;
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value).toString();
+  return "0";
+}
+
+function numberValue(value: unknown): number {
+  if (typeof value === "number") return value;
+  if (typeof value === "string") return Number(value) || 0;
+  return 0;
+}
+
+interface UserPosition {
+  digest: string;
+  address: string;
+  managerId: string;
+  oracleId: string;
+  expiryMs: number;
+  strikeUsd: number;
+  isUp: boolean;
+  quantity: string;
+  cost: string;
+  placedAt: number;
+  status: string;
+  payout?: string;
+}
+
+function positionKey(p: UserPosition) {
+  return [
+    p.oracleId,
+    p.expiryMs,
+    p.strikeUsd,
+    p.isUp ? "up" : "down",
+  ].join(":");
+}
+
+async function managerPositions(address: string, managerId: string): Promise<UserPosition[]> {
+  try {
+    const res = await fetch(`${SERVER}/managers/${managerId}/positions/summary`, {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) return [];
+    const rows = (await res.json()) as Array<Record<string, unknown>>;
+    return rows.map((row) => {
+      const oracleId = String(row.oracle_id ?? "");
+      const expiryMs = numberValue(row.expiry);
+      const strikeUsd = Math.round(numberValue(row.strike) / 1e9);
+      const isUp = row.is_up === true || String(row.is_up) === "true";
+      return {
+        digest: `position:${managerId}:${oracleId}:${expiryMs}:${strikeUsd}:${isUp ? "up" : "down"}`,
+        address,
+        managerId,
+        oracleId,
+        expiryMs,
+        strikeUsd,
+        isUp,
+        quantity: baseUnitString(row.minted_quantity ?? row.open_quantity),
+        cost: baseUnitString(row.total_cost ?? row.open_cost_basis),
+        payout: baseUnitString(row.total_payout),
+        placedAt: numberValue(row.last_activity_at ?? row.first_minted_at),
+        status: String(row.status ?? "open"),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+function aggregateUserPositions(rows: UserPosition[]): UserPosition[] {
+  const byPosition = new Map<string, UserPosition>();
+  for (const row of rows) {
+    const key = positionKey(row);
+    const prev = byPosition.get(key);
+    if (!prev) {
+      byPosition.set(key, row);
+      continue;
+    }
+    const newer = row.placedAt >= prev.placedAt ? row : prev;
+    byPosition.set(key, {
+      ...prev,
+      digest: newer.digest,
+      managerId: newer.managerId,
+      quantity: (BigInt(prev.quantity) + BigInt(row.quantity)).toString(),
+      cost: (BigInt(prev.cost) + BigInt(row.cost)).toString(),
+      payout: (BigInt(prev.payout ?? "0") + BigInt(row.payout ?? "0")).toString(),
+      placedAt: Math.max(prev.placedAt, row.placedAt),
+      status: row.status === "open" || prev.status === "open" ? "open" : newer.status,
+    });
+  }
+  return [...byPosition.values()].sort((a, b) => b.placedAt - a.placedAt);
 }
 
 app.get("/user/:address/context", async (req, reply) => {
@@ -153,21 +288,20 @@ app.get("/user/:address/context", async (req, reply) => {
   if (!/^0x[0-9a-f]{64}$/.test(address)) return reply.code(400).send({ error: "bad address" });
   const fresh = (req.query as { fresh?: string }).fresh === "1";
   const managerId = await findManager(address, fresh);
-  let managerBalance = "0";
-  if (managerId) {
-    try {
-      const res = await fetch(`${SERVER}/managers/${managerId}/summary`, {
-        signal: AbortSignal.timeout(15000),
-      });
-      if (res.ok) {
-        const s = (await res.json()) as { trading_balance?: number | string };
-        managerBalance = String(s.trading_balance ?? "0");
-      }
-    } catch {
-      // leave zero — mint will fail loudly if actually insufficient
-    }
-  }
-  return { address, managerId, managerBalance };
+  return {
+    address,
+    managerId,
+    managerBalance: managerId ? await managerBalance(managerId) : "0",
+  };
+});
+
+app.get("/user/:address/positions", async (req, reply) => {
+  const { address } = req.params as { address: string };
+  if (!/^0x[0-9a-f]{64}$/.test(address)) return reply.code(400).send({ error: "bad address" });
+  const fresh = (req.query as { fresh?: string }).fresh === "1";
+  const managerIds = await findManagers(address, fresh);
+  const rows = (await Promise.all(managerIds.map((id) => managerPositions(address, id)))).flat();
+  return aggregateUserPositions(rows);
 });
 
 interface SponsorBody {

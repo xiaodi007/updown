@@ -35,9 +35,13 @@ History: `/oracles/:id/prices[/latest]` · **`/oracles/:id/svi[/latest]`** · `/
 
 Gotchas: responses are SLOW (seconds); bare `/oracles` is >700KB unpaginated (every 15-min BTC oracle since 2026-05-05; fields: `predict_id, oracle_id, oracle_cap_id, underlying_asset, expiry, min_strike, tick_size, status, activated_at, settlement_price, settled_at, created_checkpoint`). → mirror into local Postgres, never render from server directly.
 
+## User portfolio read model
+
+Managers are shared objects, and a single owner may create more than one `PredictManager` if account setup is retried while predict-server is lagging. Never assume one owner = one manager. For user context, scan `/managers`, match `owner` or `sender` case-insensitively, sort by `checkpoint_timestamp_ms` descending, and use the newest manager for new writes. For display, read every matched `/managers/:id/positions/summary`, then aggregate by `(oracle_id, expiry, strike, is_up)`. Multiple fills in the same market are one user-facing position; local web storage is only a lag fallback until predict-server catches up.
+
 ## Keeper scan
 
-Unredeemed = `/positions/minted` − `/positions/redeemed` (and `/ranges/*`) joined on settled oracles → batch `predict::redeem_permissionless` in one PTB; payout goes to owner's manager, keeper may take a tip.
+Unredeemed = `/positions/minted` − `/positions/redeemed` (and `/ranges/*`) joined on settled oracles → batch `predict::redeem_permissionless` in one PTB; payout goes to owner's manager. Current contracts have no protocol-level keeper tip, so for UpDown this is primarily a UX feature: win the race when possible, otherwise detect third-party redemption and still show "already paid".
 
 ## Module tree (branch, post-June refactor)
 
