@@ -75,6 +75,33 @@ model QuoteAudit {
   @@index([passId])
 }
 
+// D4-4: addresses seen at the api's faucet/sponsor/context touchpoints —
+// defines "our users", i.e. the keeper's redeem-scan scope.
+model AppUser {
+  address     String   @id
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+}
+
+// D4-4: keeper redeem ledger. Dedupes attempts (redeemed/raced are terminal
+// per position) and feeds the Status page "real track record" module (D6).
+model KeeperRedeem {
+  id        Int      @id @default(autoincrement())
+  createdAt DateTime @default(now())
+  oracleId  String
+  managerId String
+  expiryMs  BigInt
+  strikeRaw String // 1e9-scaled, exact market_key::new argument
+  isUp      Boolean
+  quantity  String // base units attempted (open quantity at scan time)
+  outcome   String // redeemed | raced | error
+  digest    String?
+  error     String?
+
+  @@index([managerId, oracleId])
+  @@index([outcome, createdAt])
+}
+
 model VaultSnapshot {
   id                  Int      @id @default(autoincrement())
   fetchedAt           DateTime @default(now())

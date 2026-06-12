@@ -19,14 +19,29 @@ case "${1:-up}" in
   up)
     start indexer packages/indexer "tsx src/main.ts"
     start api packages/api "tsx src/main.ts"
+    start keeper packages/keeper "tsx src/main.ts"
     [[ "${WITH_WEB:-0}" == "1" ]] && start web packages/web "next dev"
-    echo "ok — tail -f /tmp/updown-indexer.log /tmp/updown-api.log"
+    echo "ok — tail -f /tmp/updown-indexer.log /tmp/updown-api.log /tmp/updown-keeper.log"
     ;;
   down)
+    # pidfiles hold the nohup wrapper — kill the whole descendant tree, or the
+    # real npm→tsx→node chain survives as an orphan (bit us on D4-4)
+    killtree() {
+      local p="$1" c
+      for c in $(pgrep -P "$p" 2>/dev/null); do killtree "$c"; done
+      kill "$p" 2>/dev/null || true
+    }
     for f in /tmp/updown-*.pid; do
       [[ -f "$f" ]] || continue
-      kill "$(cat "$f")" 2>/dev/null && echo "[down] $f" || true
+      killtree "$(cat "$f")" && echo "[down] $f" || true
       rm -f "$f"
+    done
+    # sweep orphans from older sessions whose pidfiles were overwritten:
+    # any tsx main.ts whose cwd lives inside this repo
+    for pid in $(pgrep -f "tsx src/main.ts" 2>/dev/null); do
+      case "$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | tail -1)" in
+        n"$ROOT"*) killtree "$pid"; echo "[down] orphan $pid" ;;
+      esac
     done
     ;;
   status)

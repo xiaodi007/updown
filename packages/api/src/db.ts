@@ -10,3 +10,20 @@ const defaultSqlite = `file:${resolve(here, "../../indexer/prisma/dev.db")}`;
 export const prisma = new PrismaClient({
   datasourceUrl: process.env.DATABASE_URL ?? defaultSqlite,
 });
+
+/**
+ * Register an address as "our user" (keeper redeem-scan scope). Best-effort:
+ * must never fail or slow the user-facing path it piggybacks on.
+ */
+export async function touchAppUser(address: string): Promise<void> {
+  const addr = address.toLowerCase();
+  try {
+    await prisma.appUser.upsert({
+      where: { address: addr },
+      create: { address: addr },
+      update: { lastSeenAt: new Date() },
+    });
+  } catch {
+    // registry write lost — next touchpoint retries
+  }
+}

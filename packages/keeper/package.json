@@ -11,6 +11,9 @@
     "start": "node dist/main.js"
   },
   "dependencies": {
+    "@mysten/sui": "^2.17.0",
+    "@prisma/client": "^6.10.1",
+    "@updown/chain": "workspace:^",
     "dotenv": "^16.4.0"
   },
   "devDependencies": {

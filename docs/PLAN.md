@@ -15,7 +15,8 @@ D1-D4 主链路已经推进到真实用户下注：核心定价、indexer/audit�
 | 钱包 + gas | ✅ | Google zkLogin + 后端 gas-owner sponsorship；move-call allowlist + gas 队列 |
 | 真实下注闭环 | ✅ | `0xada10433…5734` 完成真实下注；两笔同市场 UP mint 聚合为一条 redeemed 仓位 |
 | 链上仓位对账 | ✅ | `/user/:address/positions?fresh=1` 返回 `cost=6819864` / `quantity=10000000` / `status=redeemed` |
-| 当前工作树 | ⚠️ | 3 个代码文件 + 3 个文档文件待提交，本批 commit 建议 `fix bet position reconciliation and docs` |
+| keeper 自动到账 | ✅ | AppUser 注册表 + 10s 扫描 + `redeem_permissionless` + KeeperRedeem 台账；e2e 见 build-log D4-4 |
+| 当前工作树 | ⚠️ | D4-4 keeper 批次待提交，建议 `D4-4: settlement keeper + db consolidation + dev-up killtree` |
 
 ## 二、本批接口与行为更新
 
@@ -37,8 +38,8 @@ D1-D4 主链路已经推进到真实用户下注：核心定价、indexer/audit�
 1. ✅ 修概率配对（passId）+ expensive 分层阈值（core 覆盖、live 验证）
 2. ✅ 钱包层落地：Google zkLogin + 后端 gas-owner 代付（allowlist + dual-sig submit）
 3. ✅ Bet 按钮 → 真签名：chips → ensure manager/deposit/mint → 本地 + 链上聚合仓位卡
-4. **下一步 D4-4 keeper**：OracleSettled 事件循环 → 扫本 app 用户未兑付仓位 → 批量 `redeem_permissionless`
-5. ✅/⏳ 验证：首单已真链路通过；结算后"无操作到账"体验待 keeper 完成
+4. ✅ keeper：AppUser 注册表 → 结算 oracle 赢面扫描 → `redeem_permissionless`（逐仓位、失败隔离）→ KeeperRedeem 台账（redeemed/raced/error）
+5. ✅ 验证：首单真链路通过；keeper e2e 双边对冲单已触发（结算后自动到账/raced 结果见 build-log D4-4）
 
 **D5（6-14）— Be the House**
 1. core: PLP 亏本概率 Monte Carlo（按近 7 天已实现波动重采样）+ ±5σ 压测函数化
