@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ConnectButton, useCurrentAccount } from "@mysten/dapp-kit";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
 
@@ -107,6 +108,22 @@ function BetButton({
   );
 }
 
+function AccountCorner() {
+  const account = useCurrentAccount();
+  if (account) {
+    return (
+      <span
+        className="num rounded-full border px-3 py-1 text-xs"
+        style={{ borderColor: "var(--border)", color: "var(--ink-2)" }}
+        title={account.address}
+      >
+        {account.address.slice(0, 6)}…{account.address.slice(-4)}
+      </span>
+    );
+  }
+  return <ConnectButton connectText="Sign in" />;
+}
+
 export default function BetPage() {
   const [m, setM] = useState<Market | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -140,12 +157,7 @@ export default function BetPage() {
     <main className="mx-auto flex w-full max-w-md flex-1 flex-col gap-6 px-5 py-8">
       <header className="flex items-center justify-between">
         <h1 className="font-[family-name:var(--font-serif)] text-2xl font-medium">UpDown</h1>
-        <span
-          className="rounded-full border px-3 py-1 text-xs"
-          style={{ borderColor: "var(--border)", color: "var(--ink-2)" }}
-        >
-          Sui testnet
-        </span>
+        <AccountCorner />
       </header>
 
       <section
