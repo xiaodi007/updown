@@ -246,7 +246,7 @@ async function main() {
     `updown keeper — signer ${keeperAddress.slice(0, 10)}… gas ${(Number(gas.totalBalance) / 1e9).toFixed(3)} SUI, ` +
       `${extraManagers.length} extra manager(s), scan every ${SCAN_INTERVAL_MS / 1000}s`,
   );
-  console.log(`db: ${databaseUrl}`);
+  console.log(`db: ${process.env.DATABASE_URL ? "postgres configured" : "local sqlite fallback"}`);
   if (BigInt(gas.totalBalance) < LOW_GAS_WARN) {
     console.warn(`[gas] LOW — top up ${keeperAddress} or redeems will start failing`);
   }
