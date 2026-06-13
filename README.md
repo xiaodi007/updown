@@ -83,13 +83,20 @@ Web:
 
 ```bash
 cd packages/web
-NEXT_PUBLIC_API_URL=https://updown-api.fly.dev pnpm build
+NEXT_PUBLIC_API_URL=https://updown-api.fly.dev \
+NEXT_PUBLIC_AUTH_REDIRECT_URL=https://updown-xiaodi007s-projects.vercel.app \
+pnpm build
 pnpm dlx vercel deploy out --prod --yes --project updown
 ```
 
 After Vercel returns the production URL, update `CORS_ORIGINS` on
 `updown-api` and redeploy/restart the API. Walrus Sites can still be published
 as an optional artifact, but Vercel is the primary demo URL.
+
+For Google zkLogin, add the exact `NEXT_PUBLIC_AUTH_REDIRECT_URL` value to the
+OAuth client's Authorized redirect URIs, and add the same origin to Authorized
+JavaScript origins. If this is missing, Google returns
+`redirect_uri_mismatch`.
 
 ## Verification
 

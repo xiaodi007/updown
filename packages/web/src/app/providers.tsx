@@ -27,10 +27,12 @@ function RegisterEnokiWallets() {
       console.warn("Enoki env missing — zkLogin disabled");
       return;
     }
+    const redirectUrl =
+      process.env.NEXT_PUBLIC_AUTH_REDIRECT_URL ?? window.location.origin;
     const { unregister } = registerEnokiWallets({
       apiKey,
-      // pin redirect to the origin so deep links / hash never break OAuth exact-match
-      providers: { google: { clientId, redirectUrl: window.location.origin } },
+      // Pin redirect to a stable origin so Vercel aliases do not create OAuth mismatches.
+      providers: { google: { clientId, redirectUrl } },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       client: client as any,
       network,
