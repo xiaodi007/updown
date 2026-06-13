@@ -1,6 +1,12 @@
 import { fromBase64, toBase64 } from "@mysten/sui/utils";
 import { Transaction } from "@mysten/sui/transactions";
-import { chainConfig, loadKeypair, makeClient } from "@updown/chain";
+import {
+  chainConfig,
+  decodeTransactionBytes,
+  loadKeypair,
+  makeClient,
+  txResultStatus,
+} from "@updown/chain";
 
 /**
  * Backend gas-owner sponsorship with a strict move-call allowlist.
@@ -17,6 +23,7 @@ const PKG = chainConfig.predictPackage;
 const ALLOWED_MOVE_CALLS = new Set([
   `${PKG}::predict::create_manager`,
   `${PKG}::predict_manager::deposit`,
+  `${PKG}::predict_manager::withdraw`,
   `${PKG}::predict::mint`,
   `${PKG}::predict::mint_range`,
   `${PKG}::predict::redeem`,
@@ -84,13 +91,16 @@ export async function sponsorTransaction(
     tx.setGasOwner(sponsorAddress);
     tx.setGasBudget(GAS_BUDGET);
 
-    const coins = await client.getCoins({ owner: sponsorAddress, coinType: "0x2::sui::SUI" });
-    const gas = coins.data
+    const coins = await client.listCoins({
+      owner: sponsorAddress,
+      coinType: "0x2::sui::SUI",
+    });
+    const gas = coins.objects
       .filter((c) => BigInt(c.balance) >= GAS_BUDGET)
       .sort((a, b) => Number(BigInt(b.balance) - BigInt(a.balance)))[0];
     if (!gas) throw Object.assign(new Error("sponsor out of gas"), { statusCode: 503 });
     tx.setGasPayment([
-      { objectId: gas.coinObjectId, version: gas.version, digest: gas.digest },
+      { objectId: gas.objectId, version: gas.version, digest: gas.digest },
     ]);
 
     const bytes = await tx.build({ client });
@@ -103,16 +113,12 @@ export async function submitSponsored(
   txBytesB64: string,
   signatures: string[],
 ): Promise<{ digest: string; status: string; error?: string }> {
-  const res = await client.executeTransactionBlock({
-    transactionBlock: txBytesB64,
-    signature: signatures,
-    options: { showEffects: true },
+  const res = await client.executeTransaction({
+    transaction: decodeTransactionBytes(txBytesB64),
+    signatures,
+    include: { effects: true },
   });
-  return {
-    digest: res.digest,
-    status: res.effects?.status?.status ?? "unknown",
-    error: res.effects?.status?.error ?? undefined,
-  };
+  return txResultStatus(res);
 }
 
 // --- demo faucet: 20 dUSDC per address per hour, only while balance < 50 ---
@@ -125,19 +131,22 @@ export async function faucet(address: string): Promise<{ digest: string }> {
     if (Date.now() - last < 3_600_000) {
       throw Object.assign(new Error("faucet cooldown (1h)"), { statusCode: 429 });
     }
-    const bal = await client.getBalance({ owner: address, coinType: chainConfig.dusdcType });
-    if (BigInt(bal.totalBalance) >= 50_000_000n) {
+    const bal = await client.getBalance({
+      owner: address,
+      coinType: chainConfig.dusdcType,
+    });
+    if (BigInt(bal.balance.balance) >= 50_000_000n) {
       throw Object.assign(new Error("balance already sufficient"), { statusCode: 400 });
     }
-    const coins = await client.getCoins({
+    const coins = await client.listCoins({
       owner: sponsorAddress,
       coinType: chainConfig.dusdcType,
     });
-    const coin = coins.data[0];
+    const coin = coins.objects[0];
     if (!coin) throw Object.assign(new Error("faucet empty"), { statusCode: 503 });
 
     const tx = new Transaction();
-    const [grant] = tx.splitCoins(tx.object(coin.coinObjectId), [
+    const [grant] = tx.splitCoins(tx.object(coin.objectId), [
       tx.pure.u64(FAUCET_AMOUNT),
     ]);
     tx.transferObjects([grant!], tx.pure.address(address));
@@ -145,12 +154,13 @@ export async function faucet(address: string): Promise<{ digest: string }> {
     const res = await client.signAndExecuteTransaction({
       signer: sponsorKeypair,
       transaction: tx,
-      options: { showEffects: true },
+      include: { effects: true },
     });
-    if (res.effects?.status?.status !== "success") {
-      throw new Error(`faucet tx failed: ${res.effects?.status?.error}`);
+    const status = txResultStatus(res);
+    if (status.status !== "success") {
+      throw new Error(`faucet tx failed: ${status.error ?? "unknown"}`);
     }
     lastGrant.set(address, Date.now());
-    return { digest: res.digest };
+    return { digest: status.digest };
   });
 }

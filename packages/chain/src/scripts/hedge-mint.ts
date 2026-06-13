@@ -1,7 +1,7 @@
 import { Transaction } from "@mysten/sui/transactions";
 import { chainConfig } from "../config.js";
 import { loadKeypair } from "../wallet.js";
-import { makeClient } from "../index.js";
+import { makeClient, txResultStatus } from "../index.js";
 
 // One-off: mint the DOWN side of the same market as first-mint, from existing
 // manager balance (no deposit step) — guarantees one winning position at settle
@@ -40,12 +40,14 @@ async function main() {
   const res = await client.signAndExecuteTransaction({
     signer: kp,
     transaction: tx,
-    options: { showEffects: true, showEvents: true },
+    include: { effects: true, events: true },
   });
-  console.log(`digest: ${res.digest} status: ${res.effects?.status?.status}`);
-  for (const ev of res.events ?? []) {
-    if (ev.type.includes("PositionMinted"))
-      console.log(`minted: ${JSON.stringify(ev.parsedJson).slice(0, 200)}`);
+  const status = txResultStatus(res);
+  const txRes = res.$kind === "Transaction" ? res.Transaction : res.FailedTransaction;
+  console.log(`digest: ${status.digest} status: ${status.status}`);
+  for (const ev of txRes.events ?? []) {
+    if (ev.eventType.includes("PositionMinted"))
+      console.log(`minted: ${JSON.stringify(ev.json).slice(0, 200)}`);
   }
 }
 

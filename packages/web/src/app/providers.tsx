@@ -3,17 +3,19 @@
 import { useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  createNetworkConfig,
   SuiClientProvider,
   WalletProvider,
   useSuiClientContext,
 } from "@mysten/dapp-kit";
+import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { isEnokiNetwork, registerEnokiWallets } from "@mysten/enoki";
 import "@mysten/dapp-kit/dist/index.css";
+import { SUI_GRPC_URL, SUI_NETWORK } from "@/lib/chain";
+import { TxConfirmationProvider } from "./tx-confirmation";
 
-const { networkConfig } = createNetworkConfig({
-  testnet: { url: "https://fullnode.testnet.sui.io:443", network: "testnet" },
-});
+const networkConfig = {
+  [SUI_NETWORK]: { network: SUI_NETWORK, baseUrl: SUI_GRPC_URL },
+};
 
 const queryClient = new QueryClient();
 
@@ -45,9 +47,20 @@ function RegisterEnokiWallets() {
 export function Providers({ children }: { children: ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <SuiClientProvider networks={networkConfig} defaultNetwork="testnet">
+      <SuiClientProvider
+        networks={networkConfig as never}
+        defaultNetwork={SUI_NETWORK}
+        createClient={() =>
+          new SuiGrpcClient({
+            network: SUI_NETWORK,
+            baseUrl: SUI_GRPC_URL,
+          }) as never
+        }
+      >
         <RegisterEnokiWallets />
-        <WalletProvider autoConnect>{children}</WalletProvider>
+        <WalletProvider autoConnect>
+          <TxConfirmationProvider>{children}</TxConfirmationProvider>
+        </WalletProvider>
       </SuiClientProvider>
     </QueryClientProvider>
   );

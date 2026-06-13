@@ -1,7 +1,7 @@
 import { Transaction } from "@mysten/sui/transactions";
 import { chainConfig } from "../config.js";
 import { loadKeypair } from "../wallet.js";
-import { makeClient } from "../index.js";
+import { makeClient, txResultStatus } from "../index.js";
 
 // Keeper primitive validation: redeem_permissionless on our own settled position.
 // Anyone may call it; payout lands in the position owner's manager (deposit_permissionless).
@@ -55,13 +55,15 @@ async function main() {
   const out = await client.signAndExecuteTransaction({
     signer: kp,
     transaction: tx,
-    options: { showEffects: true, showEvents: true },
+    include: { effects: true, events: true },
   });
-  console.log(`digest: ${out.digest}`);
-  console.log(`status: ${out.effects?.status?.status} ${out.effects?.status?.error ?? ""}`);
-  for (const ev of out.events ?? []) {
+  const status = txResultStatus(out);
+  const txRes = out.$kind === "Transaction" ? out.Transaction : out.FailedTransaction;
+  console.log(`digest: ${status.digest}`);
+  console.log(`status: ${status.status} ${status.error ?? ""}`);
+  for (const ev of txRes.events ?? []) {
     console.log(
-      `event: ${ev.type.split("::").slice(1).join("::")} ${JSON.stringify(ev.parsedJson).slice(0, 160)}`,
+      `event: ${ev.eventType.split("::").slice(1).join("::")} ${JSON.stringify(ev.json).slice(0, 160)}`,
     );
   }
 }

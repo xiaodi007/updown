@@ -15,6 +15,9 @@ import {
   type BetRecord,
   type MarketSide,
 } from "@/lib/bet";
+import type { ChainReader } from "@/lib/sponsor";
+import { SUI_NETWORK, suiscanObjectUrl, suivisionTxUrl } from "@/lib/chain";
+import { useTxConfirmation } from "./tx-confirmation";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
 
@@ -134,7 +137,7 @@ function betStatus(b: BetRecord, now = Date.now()) {
     return { label: "live", detail: secondsLabel(left), active: true };
   }
   if (b.status === "redeemed") {
-    return { label: "redeemed", detail: "paid out", active: false };
+    return { label: "redeemed", detail: "paid to app balance", active: false };
   }
   return { label: "settling", detail: b.status ?? "settling", active: false };
 }
@@ -356,8 +359,8 @@ function MyBetsPanel({
           {visibleBets.map((b, i) => {
             const status = betStatus(b);
             const href = b.digest.startsWith("position:")
-              ? `https://suiscan.xyz/testnet/object/${b.managerId}`
-              : `https://suiscan.xyz/testnet/tx/${b.digest}`;
+              ? suiscanObjectUrl(b.managerId ?? b.address)
+              : suivisionTxUrl(b.digest);
             const statusColor =
               status.label === "redeemed"
                 ? "var(--win)"
@@ -609,6 +612,7 @@ function BetPanel({
   const account = useCurrentAccount();
   const client = useSuiClient();
   const { mutateAsync: signTransaction } = useSignTransaction();
+  const confirmTx = useTxConfirmation();
   const [payout, setPayout] = useState<number>(10);
   const [stage, setStage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -630,8 +634,7 @@ function BetPanel({
       };
       if (!res.ok) throw new Error(ctx.error ?? `api ${res.status}`);
       const rec = await placeBet({
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        client: client as any,
+        client: client as unknown as ChainReader,
         sender: account.address,
         side: {
           oracleId: market.oracleId,
@@ -645,11 +648,12 @@ function BetPanel({
         sign: async ({ transaction }) => {
           const r = await signTransaction({
             transaction,
-            chain: "sui:testnet",
+            chain: `sui:${SUI_NETWORK}`,
           });
           return { bytes: r.bytes, signature: r.signature };
         },
         onStage: setStage,
+        confirm: confirmTx,
       });
       saveBet(rec);
       setStage(null);

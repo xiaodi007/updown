@@ -6,16 +6,21 @@ export {
   type BinaryQuoteRequest,
 } from "./quote.js";
 export {
+  findRedeemedEvent,
+  findRedeemedEventForPosition,
   findManagerIds,
   managerPositions,
   managerBalance,
+  recentRedeemedPositions,
+  type RedeemedPositionEvent,
+  type PositionKeyParts,
   type PositionSummary,
 } from "./serverReads.js";
-
-import { SuiJsonRpcClient } from "@mysten/sui/jsonRpc";
-import { chainConfig } from "./config.js";
-
-export function makeClient(): SuiJsonRpcClient {
-  return new SuiJsonRpcClient({ url: chainConfig.rpcUrl, network: chainConfig.network });
-}
-export type { SuiJsonRpcClient };
+export {
+  makeClient,
+  makeGraphqlClient,
+  txResultStatus,
+  decodeTransactionBytes,
+  type ChainClient,
+  type ChainGraphQLClient,
+} from "./client.js";

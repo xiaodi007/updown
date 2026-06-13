@@ -1,13 +1,16 @@
 import { Transaction } from "@mysten/sui/transactions";
-import { fromBase64, toBase64 } from "@mysten/sui/utils";
 import {
-  API,
   CLOCK,
   DUSDC_TYPE,
   PREDICT_OBJECT,
   PREDICT_PACKAGE,
 } from "./chain";
-import type { ChainReader } from "./bet";
+import {
+  sponsorSignSubmit,
+  type ChainReader,
+  type ConfirmFn,
+  type SignFn,
+} from "./sponsor";
 
 /**
  * LP supply/withdraw through the same sponsor → zkLogin sign → submit flow
@@ -18,54 +21,7 @@ import type { ChainReader } from "./bet";
 export const PLP_TYPE = `${PREDICT_PACKAGE}::plp::PLP`;
 export const PLP_DECIMALS = 6;
 
-type SignFn = (args: { transaction: Transaction }) => Promise<{
-  bytes: string;
-  signature: string;
-}>;
-
-async function post<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${API}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const json = (await res.json()) as T & { error?: string };
-  if (!res.ok) throw new Error(json.error ?? `api ${res.status}`);
-  return json;
-}
-
-// same dual-sig dance as bet.ts — duplicated because bet.ts keeps it private
-// and the two flows version independently
-async function sponsorSignSubmit(
-  kind: Transaction,
-  sender: string,
-  sign: SignFn,
-  client: ChainReader,
-): Promise<string> {
-  const txKindB64 = toBase64(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await kind.build({ client: client as any, onlyTransactionKind: true }),
-  );
-  const { txBytesB64, sponsorSignatureB64 } = await post<{
-    txBytesB64: string;
-    sponsorSignatureB64: string;
-  }>("/tx/sponsor", { sender, txKindB64 });
-
-  const signed = await sign({
-    transaction: Transaction.from(fromBase64(txBytesB64)),
-  });
-  if (signed.bytes !== txBytesB64) {
-    throw new Error("wallet altered sponsored transaction — aborting for safety");
-  }
-  const result = await post<{ digest: string; status: string; error?: string }>(
-    "/tx/submit",
-    { txBytesB64, signatures: [signed.signature, sponsorSignatureB64] },
-  );
-  if (result.status !== "success") {
-    throw new Error(result.error ?? "transaction failed on-chain");
-  }
-  return result.digest;
-}
+const fmtUnits = (base: bigint) => (Number(base) / 1e6).toFixed(2);
 
 /** total balance + a merged-primary plan for one coin type in the wallet */
 async function gatherCoins(
@@ -74,8 +30,8 @@ async function gatherCoins(
   coinType: string,
   needed: bigint,
 ): Promise<{ primaryId: string; mergeIds: string[] }> {
-  const coins = await client.getCoins({ owner, coinType });
-  const usable = coins.data.filter((c) => BigInt(c.balance) > 0n);
+  const coins = await client.listCoins({ owner, coinType });
+  const usable = coins.objects.filter((c) => BigInt(c.balance) > 0n);
   const total = usable.reduce((s, c) => s + BigInt(c.balance), 0n);
   if (total < needed || usable.length === 0) {
     const sym = coinType === DUSDC_TYPE ? "dUSDC" : "PLP";
@@ -84,8 +40,8 @@ async function gatherCoins(
     );
   }
   return {
-    primaryId: usable[0]!.coinObjectId,
-    mergeIds: usable.slice(1).map((c) => c.coinObjectId),
+    primaryId: usable[0]!.objectId,
+    mergeIds: usable.slice(1).map((c) => c.objectId),
   };
 }
 
@@ -113,8 +69,9 @@ export async function supplyLp(opts: {
   amount: bigint; // dUSDC base units
   sign: SignFn;
   onStage: (stage: string) => void;
+  confirm?: ConfirmFn;
 }): Promise<string> {
-  const { client, sender, amount, sign, onStage } = opts;
+  const { client, sender, amount, sign, onStage, confirm } = opts;
   onStage("Preparing supply…");
   const plan = await gatherCoins(client, sender, DUSDC_TYPE, amount);
 
@@ -128,7 +85,22 @@ export async function supplyLp(opts: {
   kind.transferObjects([lp], kind.pure.address(sender));
 
   onStage("Waiting for your signature…");
-  return sponsorSignSubmit(kind, sender, sign, client);
+  return sponsorSignSubmit({
+    kind,
+    sender,
+    sign,
+    client,
+    confirm,
+    confirmDetails: {
+      title: "Confirm LP supply",
+      action: "Supply dUSDC to the vault and receive PLP shares.",
+      rows: [
+        { label: "Supply", value: `${fmtUnits(amount)} dUSDC` },
+        { label: "Receive", value: "PLP shares" },
+        { label: "Gas", value: "sponsored" },
+      ],
+    },
+  });
 }
 
 /** Burn PLP shares; the dUSDC comes back to the wallet. */
@@ -138,8 +110,9 @@ export async function withdrawLp(opts: {
   shares: bigint; // PLP base units
   sign: SignFn;
   onStage: (stage: string) => void;
+  confirm?: ConfirmFn;
 }): Promise<string> {
-  const { client, sender, shares, sign, onStage } = opts;
+  const { client, sender, shares, sign, onStage, confirm } = opts;
   onStage("Preparing withdrawal…");
   const plan = await gatherCoins(client, sender, PLP_TYPE, shares);
 
@@ -153,11 +126,29 @@ export async function withdrawLp(opts: {
   kind.transferObjects([out], kind.pure.address(sender));
 
   onStage("Waiting for your signature…");
-  return sponsorSignSubmit(kind, sender, sign, client);
+  return sponsorSignSubmit({
+    kind,
+    sender,
+    sign,
+    client,
+    confirm,
+    confirmDetails: {
+      title: "Confirm LP withdraw",
+      action: "Burn PLP shares and receive dUSDC from the vault.",
+      rows: [
+        { label: "Withdraw", value: `${fmtUnits(shares)} PLP` },
+        { label: "Receive", value: "dUSDC" },
+        { label: "Gas", value: "sponsored" },
+      ],
+    },
+  });
 }
 
 /** Wallet PLP balance, base units. */
-export async function plpBalance(client: ChainReader, owner: string): Promise<bigint> {
-  const coins = await client.getCoins({ owner, coinType: PLP_TYPE });
-  return coins.data.reduce((s, c) => s + BigInt(c.balance), 0n);
+export async function plpBalance(
+  client: ChainReader,
+  owner: string,
+): Promise<bigint> {
+  const coins = await client.listCoins({ owner, coinType: PLP_TYPE });
+  return coins.objects.reduce((s, c) => s + BigInt(c.balance), 0n);
 }

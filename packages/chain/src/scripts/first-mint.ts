@@ -1,7 +1,7 @@
 import { Transaction } from "@mysten/sui/transactions";
 import { chainConfig } from "../config.js";
 import { loadKeypair } from "../wallet.js";
-import { makeClient } from "../index.js";
+import { makeClient, txResultStatus } from "../index.js";
 
 // First real-money e2e (mint side): split dUSDC → deposit into PredictManager →
 // mint an ATM UP binary on the soonest oracle. Settles ~15min later; the keeper
@@ -46,12 +46,12 @@ async function main() {
   );
 
   // the dUSDC coin we own
-  const coins = await client.getCoins({ owner: sender, coinType: chainConfig.dusdcType });
-  const coin = coins.data[0];
+  const coins = await client.listCoins({ owner: sender, coinType: chainConfig.dusdcType });
+  const coin = coins.objects[0];
   if (!coin) throw new Error("no dUSDC coin owned by sender");
 
   const tx = new Transaction();
-  const [depositCoin] = tx.splitCoins(tx.object(coin.coinObjectId), [tx.pure.u64(DEPOSIT)]);
+  const [depositCoin] = tx.splitCoins(tx.object(coin.objectId), [tx.pure.u64(DEPOSIT)]);
   tx.moveCall({
     target: `${chainConfig.predictPackage}::predict_manager::deposit`,
     typeArguments: [chainConfig.dusdcType],
@@ -82,13 +82,15 @@ async function main() {
   const res = await client.signAndExecuteTransaction({
     signer: kp,
     transaction: tx,
-    options: { showEffects: true, showEvents: true },
+    include: { effects: true, events: true },
   });
-  console.log(`digest: ${res.digest}`);
-  console.log(`status: ${res.effects?.status?.status} ${res.effects?.status?.error ?? ""}`);
-  for (const ev of res.events ?? []) {
-    const t = ev.type.split("::").slice(1).join("::");
-    console.log(`event: ${t} ${JSON.stringify(ev.parsedJson).slice(0, 180)}`);
+  const status = txResultStatus(res);
+  const txRes = res.$kind === "Transaction" ? res.Transaction : res.FailedTransaction;
+  console.log(`digest: ${status.digest}`);
+  console.log(`status: ${status.status} ${status.error ?? ""}`);
+  for (const ev of txRes.events ?? []) {
+    const t = ev.eventType.split("::").slice(1).join("::");
+    console.log(`event: ${t} ${JSON.stringify(ev.json).slice(0, 180)}`);
   }
   console.log(`position settles at ${new Date(expiry).toISOString()}`);
 }

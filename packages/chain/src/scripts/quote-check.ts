@@ -1,7 +1,7 @@
-import { SuiJsonRpcClient } from "@mysten/sui/jsonRpc";
 import { binaryFairPrice, decodeSviEvent, impliedVol, FLOAT_SCALING } from "@updown/core";
 import { chainConfig } from "../config.js";
 import { getBinaryQuote } from "../quote.js";
+import { makeClient } from "../index.js";
 
 // D2 reconciliation probe: our SVI fair price vs protocol's get_trade_amounts quote.
 const SERVER = process.env.PREDICT_SERVER ?? "https://predict-server.testnet.mystenlabs.com";
@@ -44,7 +44,7 @@ async function main() {
   const strike = BigInt(strikeUsd) * BigInt(FLOAT_SCALING);
   const quantity = 10_000_000n; // 10 dUSDC payout units (6 decimals)
 
-  const client = new SuiJsonRpcClient({ url: chainConfig.rpcUrl, network: chainConfig.network });
+  const client = makeClient();
   for (const isUp of [true, false]) {
     const fair = binaryFairPrice(forward, strikeUsd, isUp, params);
     const q = await getBinaryQuote(client, {

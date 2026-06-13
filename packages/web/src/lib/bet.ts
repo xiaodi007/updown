@@ -1,5 +1,4 @@
 import { Transaction } from "@mysten/sui/transactions";
-import { fromBase64, toBase64 } from "@mysten/sui/utils";
 import {
   API,
   CLOCK,
@@ -7,29 +6,13 @@ import {
   PREDICT_OBJECT,
   PREDICT_PACKAGE,
 } from "./chain";
-
-// structural subset of the dapp-kit client we actually use
-export interface ChainReader {
-  getCoins(args: { owner: string; coinType: string }): Promise<{
-    data: Array<{
-      coinObjectId: string;
-      balance: string;
-      version: string;
-      digest: string;
-    }>;
-  }>;
-  getTransactionBlock(args: {
-    digest: string;
-    options: { showObjectChanges?: boolean; showEvents?: boolean };
-  }): Promise<{
-    objectChanges?: Array<{
-      type: string;
-      objectType: string;
-      objectId: string;
-    }> | null;
-    events?: Array<{ type: string; parsedJson?: unknown }> | null;
-  }>;
-}
+import {
+  sponsorSignSubmit,
+  transactionPayload,
+  type ChainReader,
+  type ConfirmFn,
+  type SignFn,
+} from "./sponsor";
 
 export interface MarketSide {
   oracleId: string;
@@ -56,11 +39,6 @@ export interface BetRecord {
   payout?: string;
 }
 
-type SignFn = (args: { transaction: Transaction }) => Promise<{
-  bytes: string;
-  signature: string;
-}>;
-
 interface UserContext {
   managerId: string | null;
   managerBalance: string;
@@ -73,6 +51,14 @@ const managerLocks = new Map<string, Promise<string>>();
 
 function normalizeAddress(address: string) {
   return address.toLowerCase();
+}
+
+function shortAddress(address: string) {
+  return `${address.slice(0, 6)}...${address.slice(-4)}`;
+}
+
+function fmtUnits(base: bigint) {
+  return (Number(base) / 1e6).toFixed(2);
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -130,68 +116,22 @@ async function fetchUserContext(
   return json;
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${API}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const json = (await res.json()) as T & { error?: string };
-  if (!res.ok) throw new Error(json.error ?? `api ${res.status}`);
-  return json;
-}
-
-async function sponsorSignSubmit(
-  kind: Transaction,
-  sender: string,
-  sign: SignFn,
-  client: ChainReader,
-): Promise<string> {
-  // object inputs (coins/manager/oracle) need metadata resolution even for
-  // kind-only builds — thread the dapp-kit client through
-  const txKindB64 = toBase64(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await kind.build({ client: client as any, onlyTransactionKind: true }),
-  );
-  const { txBytesB64, sponsorSignatureB64 } = await post<{
-    txBytesB64: string;
-    sponsorSignatureB64: string;
-  }>("/tx/sponsor", { sender, txKindB64 });
-
-  const signed = await sign({
-    transaction: Transaction.from(fromBase64(txBytesB64)),
-  });
-  if (signed.bytes !== txBytesB64) {
-    throw new Error(
-      "wallet altered sponsored transaction — aborting for safety",
-    );
-  }
-  const result = await post<{ digest: string; status: string; error?: string }>(
-    "/tx/submit",
-    {
-      txBytesB64,
-      signatures: [signed.signature, sponsorSignatureB64],
-    },
-  );
-  if (result.status !== "success") {
-    throw new Error(result.error ?? "transaction failed on-chain");
-  }
-  return result.digest;
-}
-
 async function ensureManager(
   client: ChainReader,
   sender: string,
   sign: SignFn,
   onStage: (s: string) => void,
+  confirm?: ConfirmFn,
 ): Promise<string> {
   const key = normalizeAddress(sender);
   const pending = managerLocks.get(key);
   if (pending) return pending;
 
-  const work = resolveManager(client, sender, sign, onStage).finally(() => {
-    managerLocks.delete(key);
-  });
+  const work = resolveManager(client, sender, sign, onStage, confirm).finally(
+    () => {
+      managerLocks.delete(key);
+    },
+  );
   managerLocks.set(key, work);
   return work;
 }
@@ -201,6 +141,7 @@ async function resolveManager(
   sender: string,
   sign: SignFn,
   onStage: (s: string) => void,
+  confirm?: ConfirmFn,
 ): Promise<string> {
   const ctx = await fetchUserContext(sender, true);
   if (ctx.managerId) {
@@ -214,22 +155,35 @@ async function resolveManager(
   onStage("Setting up your account…");
   const kind = new Transaction();
   kind.moveCall({ target: `${PREDICT_PACKAGE}::predict::create_manager` });
-  const digest = await sponsorSignSubmit(kind, sender, sign, client);
+  const digest = await sponsorSignSubmit({
+    kind,
+    sender,
+    sign,
+    client,
+    confirm,
+    confirmDetails: {
+      title: "Create app account",
+      action: "This creates your PredictManager so UpDown can hold app balance.",
+      rows: [
+        { label: "Wallet", value: shortAddress(sender) },
+        { label: "Gas", value: "sponsored" },
+      ],
+    },
+  });
 
   // read the created manager straight from the tx (api cache is 30s behind)
-  const tx = await client.getTransactionBlock({
-    digest,
-    options: { showObjectChanges: true },
-  });
-  const created = (tx.objectChanges ?? []).find(
-    (c) =>
-      c.type === "created" &&
-      c.objectType.endsWith("::predict_manager::PredictManager"),
+  const tx = transactionPayload(
+    await client.getTransaction({
+      digest,
+      include: { objectTypes: true },
+    }),
   );
-  if (!created || created.type !== "created")
-    throw new Error("manager not found after create");
-  rememberManager(sender, created.objectId);
-  return created.objectId;
+  const created = Object.entries(tx.objectTypes ?? {}).find(([, objectType]) =>
+    objectType.endsWith("::predict_manager::PredictManager"),
+  );
+  if (!created) throw new Error("manager not found after create");
+  rememberManager(sender, created[0]);
+  return created[0];
 }
 
 async function readMintedEvent(
@@ -237,18 +191,17 @@ async function readMintedEvent(
   digest: string,
   sender: string,
 ): Promise<{ cost?: string; quantity?: string } | null> {
-  const tx = await client.getTransactionBlock({
-    digest,
-    options: { showEvents: true },
-  });
+  const tx = transactionPayload(
+    await client.getTransaction({ digest, include: { events: true } }),
+  );
   const minted = (tx.events ?? []).find((event) => {
-    const parsed = asRecord(event.parsedJson);
+    const parsed = asRecord(event.json);
     return (
-      event.type.endsWith("::predict::PositionMinted") &&
+      event.eventType.endsWith("::predict::PositionMinted") &&
       String(parsed?.trader ?? "").toLowerCase() === normalizeAddress(sender)
     );
   });
-  const parsed = asRecord(minted?.parsedJson);
+  const parsed = asRecord(minted?.json);
   if (!parsed) return null;
   return {
     cost: asBaseUnit(parsed.cost) ?? undefined,
@@ -264,10 +217,11 @@ export async function placeBet(opts: {
   managerBalance: bigint;
   sign: SignFn;
   onStage: (stage: string) => void;
+  confirm?: ConfirmFn;
 }): Promise<BetRecord> {
-  const { client, sender, side, quantity, sign, onStage } = opts;
+  const { client, sender, side, quantity, sign, onStage, confirm } = opts;
 
-  const managerId = await ensureManager(client, sender, sign, onStage);
+  const managerId = await ensureManager(client, sender, sign, onStage, confirm);
 
   // deposit only the shortfall (3% buffer for quote drift between render and execution)
   const estCost = BigInt(Math.ceil(side.askPrice * Number(quantity) * 1.03));
@@ -277,11 +231,11 @@ export async function placeBet(opts: {
   onStage("Preparing bet…");
   const kind = new Transaction();
   if (shortfall > 0n) {
-    const coins = await client.getCoins({
+    const coins = await client.listCoins({
       owner: sender,
       coinType: DUSDC_TYPE,
     });
-    const usable = coins.data.filter((c) => BigInt(c.balance) > 0n);
+    const usable = coins.objects.filter((c) => BigInt(c.balance) > 0n);
     const total = usable.reduce((s, c) => s + BigInt(c.balance), 0n);
     if (total < shortfall) {
       throw new Error(
@@ -291,11 +245,11 @@ export async function placeBet(opts: {
     const primary = usable[0]!;
     if (usable.length > 1) {
       kind.mergeCoins(
-        kind.object(primary.coinObjectId),
-        usable.slice(1).map((c) => kind.object(c.coinObjectId)),
+        kind.object(primary.objectId),
+        usable.slice(1).map((c) => kind.object(c.objectId)),
       );
     }
-    const [depositCoin] = kind.splitCoins(kind.object(primary.coinObjectId), [
+    const [depositCoin] = kind.splitCoins(kind.object(primary.objectId), [
       kind.pure.u64(shortfall),
     ]);
     kind.moveCall({
@@ -327,7 +281,25 @@ export async function placeBet(opts: {
   });
 
   onStage("Waiting for your signature…");
-  const digest = await sponsorSignSubmit(kind, sender, sign, client);
+  const digest = await sponsorSignSubmit({
+    kind,
+    sender,
+    sign,
+    client,
+    confirm,
+    confirmDetails: {
+      title: "Confirm bet",
+      action: "Review the bet before your wallet signs.",
+      rows: [
+        { label: "Side", value: side.isUp ? "UP" : "DOWN" },
+        { label: "Payout", value: `${fmtUnits(quantity)} dUSDC` },
+        { label: "Estimated cost", value: `${fmtUnits(estCost)} dUSDC` },
+        { label: "Deposit shortfall", value: `${fmtUnits(shortfall)} dUSDC` },
+        { label: "Gas", value: "sponsored" },
+      ],
+      warning: "The final cost can move slightly with the live quote.",
+    },
+  });
   const minted = await readMintedEvent(client, digest, sender).catch(
     () => null,
   );

@@ -1,7 +1,7 @@
 import { Transaction } from "@mysten/sui/transactions";
 import { chainConfig } from "../config.js";
 import { loadKeypair } from "../wallet.js";
-import { makeClient } from "../index.js";
+import { makeClient, txResultStatus } from "../index.js";
 
 // D5 LP primitive validation: supply dUSDC → PLP shares back → withdraw all.
 // Usage: AMOUNT=1000000 tsx lp-probe.ts
@@ -20,18 +20,18 @@ async function main() {
       client.getBalance({ owner: me, coinType: chainConfig.dusdcType }),
       client.getBalance({ owner: me, coinType: PLP_TYPE }),
     ]);
-    return { usdc: BigInt(usdc.totalBalance), plp: BigInt(plp.totalBalance) };
+    return { usdc: BigInt(usdc.balance.balance), plp: BigInt(plp.balance.balance) };
   };
 
   const before = await balances();
   console.log(`before: dUSDC ${fmt(before.usdc)} | PLP ${fmt(before.plp)}`);
 
   // --- supply ---
-  const coins = await client.getCoins({ owner: me, coinType: chainConfig.dusdcType });
-  const primary = coins.data.filter((c) => BigInt(c.balance) >= amount)[0];
+  const coins = await client.listCoins({ owner: me, coinType: chainConfig.dusdcType });
+  const primary = coins.objects.filter((c) => BigInt(c.balance) >= amount)[0];
   if (!primary) throw new Error("no dUSDC coin large enough");
   let tx = new Transaction();
-  const [pay] = tx.splitCoins(tx.object(primary.coinObjectId), [tx.pure.u64(amount)]);
+  const [pay] = tx.splitCoins(tx.object(primary.objectId), [tx.pure.u64(amount)]);
   const lp = tx.moveCall({
     target: `${chainConfig.predictPackage}::predict::supply`,
     typeArguments: [chainConfig.dusdcType],
@@ -41,17 +41,18 @@ async function main() {
   let out = await client.signAndExecuteTransaction({
     signer: kp,
     transaction: tx,
-    options: { showEffects: true },
+    include: { effects: true },
   });
-  console.log(`supply ${fmt(amount)}: ${out.digest} ${out.effects?.status?.status} ${out.effects?.status?.error ?? ""}`);
-  if (out.effects?.status?.status !== "success") process.exit(1);
-  await client.waitForTransaction({ digest: out.digest });
+  let status = txResultStatus(out);
+  console.log(`supply ${fmt(amount)}: ${status.digest} ${status.status} ${status.error ?? ""}`);
+  if (status.status !== "success") process.exit(1);
+  await client.waitForTransaction({ digest: status.digest });
 
   // fullnode coin index can lag the tx a bit — poll until the shares show up
-  let usable: Array<{ coinObjectId: string; balance: string }> = [];
+  let usable: Array<{ objectId: string; balance: string }> = [];
   for (let i = 0; i < 15 && usable.length === 0; i++) {
-    const plpCoins = await client.getCoins({ owner: me, coinType: PLP_TYPE });
-    usable = plpCoins.data.filter((c) => BigInt(c.balance) > 0n);
+    const plpCoins = await client.listCoins({ owner: me, coinType: PLP_TYPE });
+    usable = plpCoins.objects.filter((c) => BigInt(c.balance) > 0n);
     if (usable.length === 0) await new Promise((r) => setTimeout(r, 1000));
   }
   const mid = await balances();
@@ -61,9 +62,9 @@ async function main() {
   const got = mid.plp - before.plp;
   if (usable.length === 0) throw new Error("no PLP coins after supply");
   tx = new Transaction();
-  const prim = tx.object(usable[0]!.coinObjectId);
+  const prim = tx.object(usable[0]!.objectId);
   if (usable.length > 1) {
-    tx.mergeCoins(prim, usable.slice(1).map((c) => tx.object(c.coinObjectId)));
+    tx.mergeCoins(prim, usable.slice(1).map((c) => tx.object(c.objectId)));
   }
   const [burn] = tx.splitCoins(prim, [tx.pure.u64(got)]);
   const back = tx.moveCall({
@@ -75,10 +76,11 @@ async function main() {
   out = await client.signAndExecuteTransaction({
     signer: kp,
     transaction: tx,
-    options: { showEffects: true },
+    include: { effects: true },
   });
-  console.log(`withdraw ${fmt(got)} PLP: ${out.digest} ${out.effects?.status?.status} ${out.effects?.status?.error ?? ""}`);
-  await client.waitForTransaction({ digest: out.digest });
+  status = txResultStatus(out);
+  console.log(`withdraw ${fmt(got)} PLP: ${status.digest} ${status.status} ${status.error ?? ""}`);
+  await client.waitForTransaction({ digest: status.digest });
 
   const after = await balances();
   console.log(`after withdraw: dUSDC ${fmt(after.usdc)} | PLP ${fmt(after.plp)}`);

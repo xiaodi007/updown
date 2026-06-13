@@ -1,7 +1,7 @@
 import { Transaction } from "@mysten/sui/transactions";
 import { chainConfig } from "../config.js";
 import { loadKeypair } from "../wallet.js";
-import { makeClient } from "../index.js";
+import { makeClient, txResultStatus } from "../index.js";
 
 // D4-4 keeper e2e trigger: hedge-mint BOTH sides of the current market from our
 // own manager balance. Exactly one side wins at settlement, giving the keeper a
@@ -61,12 +61,14 @@ async function main() {
   const res = await client.signAndExecuteTransaction({
     signer: kp,
     transaction: tx,
-    options: { showEffects: true, showEvents: true },
+    include: { effects: true, events: true },
   });
-  console.log(`digest: ${res.digest} status: ${res.effects?.status?.status} ${res.effects?.status?.error ?? ""}`);
-  for (const ev of res.events ?? []) {
-    if (ev.type.includes("PositionMinted")) {
-      const p = ev.parsedJson as { is_up: boolean; cost: string };
+  const status = txResultStatus(res);
+  const txRes = res.$kind === "Transaction" ? res.Transaction : res.FailedTransaction;
+  console.log(`digest: ${status.digest} status: ${status.status} ${status.error ?? ""}`);
+  for (const ev of txRes.events ?? []) {
+    if (ev.eventType.includes("PositionMinted")) {
+      const p = ev.json as { is_up: boolean; cost: string };
       console.log(`minted ${p.is_up ? "UP" : "DOWN"} cost ${Number(p.cost) / 1e6} dUSDC`);
     }
   }

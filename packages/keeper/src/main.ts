@@ -5,10 +5,12 @@ import { PrismaClient } from "@prisma/client";
 import { Transaction } from "@mysten/sui/transactions";
 import {
   chainConfig,
+  findRedeemedEvent,
   findManagerIds,
   loadKeypair,
   makeClient,
   managerPositions,
+  txResultStatus,
   type PositionSummary,
 } from "@updown/chain";
 
@@ -29,7 +31,8 @@ import {
 // generating Prisma Client from schema.sqlite.prisma)
 const here = dirname(fileURLToPath(import.meta.url));
 const databaseUrl =
-  process.env.DATABASE_URL ?? `file:${resolve(here, "../../indexer/prisma/dev.db")}`;
+  process.env.DATABASE_URL ??
+  `file:${resolve(here, "../../indexer/prisma/dev.db")}`;
 const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
 
 const client = makeClient();
@@ -45,7 +48,11 @@ const LOW_GAS_WARN = 20_000_000n; // 0.02 SUI
 const ARRIVAL_WINDOW_MS = 2 * 3_600_000;
 
 // extra managers to watch beyond registered users (e.g. our own dev manager)
-const extraManagers = (process.env.KEEPER_EXTRA_MANAGERS ?? process.env.PREDICT_MANAGER ?? "")
+const extraManagers = (
+  process.env.KEEPER_EXTRA_MANAGERS ??
+  process.env.PREDICT_MANAGER ??
+  ""
+)
   .split(",")
   .map((s) => s.trim())
   .filter((s) => /^0x[0-9a-f]{64}$/i.test(s));
@@ -56,9 +63,16 @@ const managerCache = new Map<string, { at: number; ids: string[] }>();
 const backoff = new Map<string, { nextAt: number; attempts: number }>();
 
 const positionKey = (p: PositionSummary) =>
-  [p.managerId, p.oracleId, p.expiryMs, p.strikeRaw, p.isUp ? "up" : "down"].join(":");
+  [
+    p.managerId,
+    p.oracleId,
+    p.expiryMs,
+    p.strikeRaw,
+    p.isUp ? "up" : "down",
+  ].join(":");
 
-const fmt = (base: string) => (Number(base) / 10 ** chainConfig.dusdcDecimals).toFixed(6);
+const fmt = (base: string) =>
+  (Number(base) / 10 ** chainConfig.dusdcDecimals).toFixed(6);
 
 async function cachedManagerIds(address: string): Promise<string[]> {
   const hit = managerCache.get(address);
@@ -151,16 +165,18 @@ async function redeem(p: PositionSummary): Promise<void> {
   const out = await client.signAndExecuteTransaction({
     signer: keypair,
     transaction: tx,
-    options: { showEffects: true },
+    include: { effects: true },
   });
-  const status = out.effects?.status;
-  if (status?.status !== "success") {
-    throw new Error(`tx ${out.digest} failed: ${status?.error ?? "unknown"}`);
+  const status = txResultStatus(out);
+  if (status.status !== "success") {
+    throw new Error(
+      `tx ${status.digest} failed: ${status.error ?? "unknown"}`,
+    );
   }
-  await recordOutcome(p, "redeemed", { digest: out.digest });
+  await recordOutcome(p, "redeemed", { digest: status.digest });
   console.log(
     `[redeem] ✓ ${fmt(p.openQuantity)} dUSDC → manager ${p.managerId.slice(0, 10)}… ` +
-      `(${p.isUp ? "UP" : "DOWN"} @ $${p.strikeUsd}) digest ${out.digest}`,
+      `(${p.isUp ? "UP" : "DOWN"} @ $${p.strikeUsd}) digest ${status.digest}`,
   );
 }
 
@@ -177,16 +193,27 @@ async function handleCandidate(p: PositionSummary): Promise<void> {
     const message = (err as Error).message;
     if (await settledByOthers(p)) {
       // user is already paid — that's the product promise kept, just not by us
-      await recordOutcome(p, "raced", { error: message });
+      const proof = await findRedeemedEvent(p).catch(() => null);
+      await recordOutcome(p, "raced", {
+        digest: proof?.digest,
+        error: message,
+      });
       backoff.delete(k);
-      console.log(`[redeem] ⚑ raced (already paid out) ${p.isUp ? "UP" : "DOWN"} @ $${p.strikeUsd} manager ${p.managerId.slice(0, 10)}…`);
+      console.log(
+        `[redeem] ⚑ raced (already paid out) ${p.isUp ? "UP" : "DOWN"} @ $${p.strikeUsd} manager ${p.managerId.slice(0, 10)}…`,
+      );
       return;
     }
     const attempts = (b?.attempts ?? 0) + 1;
     const delay = Math.min(SCAN_INTERVAL_MS * 2 ** attempts, 600_000);
     backoff.set(k, { nextAt: Date.now() + delay, attempts });
-    console.error(`[redeem] ✗ attempt ${attempts} ${k.slice(0, 40)}…: ${message}`);
-    if (attempts === 3) await recordOutcome(p, "error", { error: `${attempts} attempts: ${message}` });
+    console.error(
+      `[redeem] ✗ attempt ${attempts} ${k.slice(0, 40)}…: ${message}`,
+    );
+    if (attempts === 3)
+      await recordOutcome(p, "error", {
+        error: `${attempts} attempts: ${message}`,
+      });
   }
 }
 
@@ -216,7 +243,8 @@ async function scanOnce(): Promise<void> {
 
   for (const p of positions) {
     const oracle = byId.get(p.oracleId);
-    if (!oracle || oracle.status !== "settled" || !oracle.settlementPrice) continue;
+    if (!oracle || oracle.status !== "settled" || !oracle.settlementPrice)
+      continue;
     const upWins = Number(oracle.settlementPrice) > Number(p.strikeRaw);
     if (p.isUp !== upWins) continue; // losing side: nothing to pay out
 
@@ -229,8 +257,10 @@ async function scanOnce(): Promise<void> {
     // attempt (the expected case on this testnet — D2 finding)
     if (Date.now() - p.expiryMs > ARRIVAL_WINDOW_MS) continue;
     if (await alreadyHandled(p)) continue;
+    const proof = await findRedeemedEvent(p).catch(() => null);
     await recordOutcome(p, "raced", {
       quantity: p.payout,
+      digest: proof?.digest,
       error: "redeemed by third party before our first attempt",
     });
     console.log(
@@ -241,14 +271,21 @@ async function scanOnce(): Promise<void> {
 }
 
 async function main() {
-  const gas = await client.getBalance({ owner: keeperAddress, coinType: "0x2::sui::SUI" });
+  const gas = await client.getBalance({
+    owner: keeperAddress,
+    coinType: "0x2::sui::SUI",
+  });
   console.log(
-    `updown keeper — signer ${keeperAddress.slice(0, 10)}… gas ${(Number(gas.totalBalance) / 1e9).toFixed(3)} SUI, ` +
+    `updown keeper — signer ${keeperAddress.slice(0, 10)}… gas ${(Number(gas.balance.balance) / 1e9).toFixed(3)} SUI, ` +
       `${extraManagers.length} extra manager(s), scan every ${SCAN_INTERVAL_MS / 1000}s`,
   );
-  console.log(`db: ${process.env.DATABASE_URL ? "postgres configured" : "local sqlite fallback"}`);
-  if (BigInt(gas.totalBalance) < LOW_GAS_WARN) {
-    console.warn(`[gas] LOW — top up ${keeperAddress} or redeems will start failing`);
+  console.log(
+    `db: ${process.env.DATABASE_URL ? "postgres configured" : "local sqlite fallback"}`,
+  );
+  if (BigInt(gas.balance.balance) < LOW_GAS_WARN) {
+    console.warn(
+      `[gas] LOW — top up ${keeperAddress} or redeems will start failing`,
+    );
   }
   let stopping = false;
   const stop = async () => {

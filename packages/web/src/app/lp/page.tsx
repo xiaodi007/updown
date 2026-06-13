@@ -5,7 +5,9 @@ import Link from "next/link";
 import { useCurrentAccount, useSignTransaction, useSuiClient } from "@mysten/dapp-kit";
 import { AccountCorner } from "../account-corner";
 import { plpBalance, supplyLp, withdrawLp, PLP_DECIMALS } from "@/lib/lp";
-import type { ChainReader } from "@/lib/bet";
+import { SUI_NETWORK, suivisionTxUrl } from "@/lib/chain";
+import type { ChainReader } from "@/lib/sponsor";
+import { useTxConfirmation } from "../tx-confirmation";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
 
@@ -145,6 +147,7 @@ function LpPanel({
   const account = useCurrentAccount();
   const client = useSuiClient();
   const { mutateAsync: signTransaction } = useSignTransaction();
+  const confirmTx = useTxConfirmation();
   const [mode, setMode] = useState<"supply" | "withdraw">("supply");
   const [amount, setAmount] = useState("10");
   const [shares, setShares] = useState<bigint>(0n);
@@ -186,7 +189,10 @@ function LpPanel({
     setLastDigest(null);
     try {
       const sign = async ({ transaction }: { transaction: never }) => {
-        const r = await signTransaction({ transaction, chain: "sui:testnet" });
+        const r = await signTransaction({
+          transaction,
+          chain: `sui:${SUI_NETWORK}`,
+        });
         return { bytes: r.bytes, signature: r.signature };
       };
       const base = BigInt(Math.round(amountNum * 1e6));
@@ -198,6 +204,7 @@ function LpPanel({
               amount: base,
               sign: sign as never,
               onStage: setStage,
+              confirm: confirmTx,
             })
           : await withdrawLp({
               client: reader,
@@ -205,6 +212,7 @@ function LpPanel({
               shares: base,
               sign: sign as never,
               onStage: setStage,
+              confirm: confirmTx,
             });
       setLastDigest(digest);
       setStage("Confirming…");
@@ -291,7 +299,7 @@ function LpPanel({
         <a
           className="num text-xs underline"
           style={{ color: "var(--win)" }}
-          href={`https://suiscan.xyz/testnet/tx/${lastDigest}`}
+          href={suivisionTxUrl(lastDigest)}
           target="_blank"
           rel="noreferrer"
         >

@@ -56,11 +56,11 @@ async function main() {
   };
 
   // 1) sponsored supply 1 dUSDC
-  const coins = await client.getCoins({ owner: me, coinType: chainConfig.dusdcType });
-  const primary = coins.data.filter((c) => BigInt(c.balance) >= 1_000_000n)[0];
+  const coins = await client.listCoins({ owner: me, coinType: chainConfig.dusdcType });
+  const primary = coins.objects.filter((c) => BigInt(c.balance) >= 1_000_000n)[0];
   if (!primary) throw new Error("sender has no dUSDC ≥ 1");
   let kind = new Transaction();
-  const [pay] = kind.splitCoins(kind.object(primary.coinObjectId), [kind.pure.u64(1_000_000n)]);
+  const [pay] = kind.splitCoins(kind.object(primary.objectId), [kind.pure.u64(1_000_000n)]);
   const lp = kind.moveCall({
     target: `${chainConfig.predictPackage}::predict::supply`,
     typeArguments: [chainConfig.dusdcType],
@@ -70,18 +70,18 @@ async function main() {
   await sponsorRoundTrip(kind, "sponsored supply 1 dUSDC");
 
   // 2) sponsored withdraw of every share we hold
-  let plpCoins: Array<{ coinObjectId: string; balance: string }> = [];
+  let plpCoins: Array<{ objectId: string; balance: string }> = [];
   for (let i = 0; i < 15 && plpCoins.length === 0; i++) {
-    const res = await client.getCoins({ owner: me, coinType: PLP_TYPE });
-    plpCoins = res.data.filter((c) => BigInt(c.balance) > 0n);
+    const res = await client.listCoins({ owner: me, coinType: PLP_TYPE });
+    plpCoins = res.objects.filter((c) => BigInt(c.balance) > 0n);
     if (plpCoins.length === 0) await new Promise((r) => setTimeout(r, 1000));
   }
   if (plpCoins.length === 0) throw new Error("no PLP arrived");
   const total = plpCoins.reduce((s, c) => s + BigInt(c.balance), 0n);
   kind = new Transaction();
-  const prim = kind.object(plpCoins[0]!.coinObjectId);
+  const prim = kind.object(plpCoins[0]!.objectId);
   if (plpCoins.length > 1) {
-    kind.mergeCoins(prim, plpCoins.slice(1).map((c) => kind.object(c.coinObjectId)));
+    kind.mergeCoins(prim, plpCoins.slice(1).map((c) => kind.object(c.objectId)));
   }
   const [burn] = kind.splitCoins(prim, [kind.pure.u64(total)]);
   const out = kind.moveCall({
@@ -93,7 +93,7 @@ async function main() {
   await sponsorRoundTrip(kind, `sponsored withdraw ${(Number(total) / 1e6).toFixed(6)} PLP`);
 
   const bal = await client.getBalance({ owner: me, coinType: chainConfig.dusdcType });
-  console.log(`final dUSDC: ${(Number(bal.totalBalance) / 1e6).toFixed(6)}`);
+  console.log(`final dUSDC: ${(Number(bal.balance.balance) / 1e6).toFixed(6)}`);
 }
 
 main().catch((e) => {

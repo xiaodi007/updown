@@ -1,7 +1,7 @@
 import { bcs } from "@mysten/sui/bcs";
-import type { SuiJsonRpcClient } from "@mysten/sui/jsonRpc";
 import { Transaction } from "@mysten/sui/transactions";
 import { chainConfig } from "./config.js";
+import type { ChainClient } from "./client.js";
 
 export interface BinaryQuoteRequest {
   oracleId: string;
@@ -21,11 +21,11 @@ export interface BinaryQuote {
 const CLOCK_OBJECT = "0x6";
 
 /**
- * Read-only protocol quote via devInspect of predict::get_trade_amounts.
+ * Read-only protocol quote via gRPC simulation of predict::get_trade_amounts.
  * Returns (mint_cost, redeem_payout) for the given market key + quantity.
  */
 export async function getBinaryQuote(
-  client: SuiJsonRpcClient,
+  client: ChainClient,
   req: BinaryQuoteRequest,
   sender = "0x0000000000000000000000000000000000000000000000000000000000000000",
 ): Promise<BinaryQuote> {
@@ -50,17 +50,25 @@ export async function getBinaryQuote(
     ],
   });
 
-  const res = await client.devInspectTransactionBlock({
-    sender,
-    transactionBlock: tx,
+  tx.setSender(sender);
+  const res = await client.simulateTransaction({
+    transaction: tx,
+    include: { commandResults: true },
+    checksEnabled: false,
   });
-  if (res.error) throw new Error(`devInspect failed: ${res.error}`);
-  const results = res.results;
-  const last = results?.[results.length - 1];
+  const status =
+    res.$kind === "Transaction"
+      ? res.Transaction.status
+      : res.FailedTransaction.status;
+  if (!status.success) {
+    throw new Error(`simulateTransaction failed: ${status.error.message}`);
+  }
+  const last = res.commandResults?.[res.commandResults.length - 1];
   const rv = last?.returnValues;
-  if (!rv || rv.length < 2) throw new Error("get_trade_amounts returned no values");
-  const mintCost = BigInt(bcs.u64().parse(Uint8Array.from(rv[0]![0])));
-  const redeemPayout = BigInt(bcs.u64().parse(Uint8Array.from(rv[1]![0])));
+  if (!rv || rv.length < 2)
+    throw new Error("get_trade_amounts returned no values");
+  const mintCost = BigInt(bcs.u64().parse(rv[0]!.bcs));
+  const redeemPayout = BigInt(bcs.u64().parse(rv[1]!.bcs));
   const q = BigInt(req.quantity);
   return {
     mintCost,

@@ -1,9 +1,11 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import {
+  findRedeemedEventForPosition,
   findManagerIds,
   managerBalance,
   managerPositions,
+  recentRedeemedPositions,
 } from "@updown/chain";
 import { lpLossProbability, stressTest } from "@updown/core";
 import { prisma, touchAppUser } from "./db.js";
@@ -357,6 +359,7 @@ app.get("/status/summary", async () => {
     latestOracle,
     predictStatus,
     liveVault,
+    recentRedeems,
   ] = await Promise.all([
     capture("quote-audit", [], () =>
       prisma.quoteAudit.findMany({ orderBy: { id: "desc" }, take: 120 }),
@@ -388,6 +391,7 @@ app.get("/status/summary", async () => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return (await res.json()) as Record<string, unknown>;
     }),
+    capture("predict-server-redeems", [], () => recentRedeemedPositions()),
   ]);
 
   const newestQuote = quotes[0] ?? null;
@@ -442,17 +446,42 @@ app.get("/status/summary", async () => {
       };
     });
 
-  const keeperLedger = keeperRows.map((r) => ({
-    tMs: r.createdAt.getTime(),
-    outcome: r.outcome,
-    managerId: r.managerId,
-    oracleId: r.oracleId,
-    expiryMs: Number(r.expiryMs),
-    side: r.isUp ? "UP" : "DOWN",
-    quantity: r.quantity,
-    digest: r.digest,
-    error: r.error,
-  }));
+  const keeperLedger = keeperRows.map((r) => {
+    const externalProof =
+      r.outcome === "raced"
+        ? findRedeemedEventForPosition(
+            {
+              managerId: r.managerId,
+              oracleId: r.oracleId,
+              expiryMs: Number(r.expiryMs),
+              strikeRaw: r.strikeRaw,
+              isUp: r.isUp,
+            },
+            recentRedeems,
+          )
+        : null;
+    const proofDigest = r.digest ?? externalProof?.digest ?? null;
+    return {
+      tMs: r.createdAt.getTime(),
+      outcome: r.outcome,
+      managerId: r.managerId,
+      oracleId: r.oracleId,
+      expiryMs: Number(r.expiryMs),
+      side: r.isUp ? "UP" : "DOWN",
+      quantity: r.quantity,
+      digest: r.digest,
+      proofDigest,
+      proofSource: r.digest
+        ? r.outcome === "raced"
+          ? "external-keeper"
+          : "updown-keeper"
+        : externalProof
+          ? "external-keeper"
+          : null,
+      executor: externalProof?.executor ?? null,
+      error: r.error,
+    };
+  });
   const keeperTotals = keeperRows.reduce(
     (acc, r) => {
       acc[r.outcome] = (acc[r.outcome] ?? 0) + 1;
@@ -542,7 +571,7 @@ app.get("/status/summary", async () => {
           ? "live"
           : "waiting",
         detail:
-          "Keeper records both direct redeems and raced arrivals as successful user outcomes.",
+          "Payouts land in the user's manager balance; external keeper claims are recorded as paid outcomes.",
       },
     ],
     appUsers: users,

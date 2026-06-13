@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { AccountCorner } from "../account-corner";
+import { suiscanObjectUrl, suivisionTxUrl } from "@/lib/chain";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
 
@@ -38,6 +39,9 @@ interface KeeperRow {
   side: "UP" | "DOWN";
   quantity: string;
   digest: string | null;
+  proofDigest: string | null;
+  proofSource: "updown-keeper" | "external-keeper" | null;
+  executor: string | null;
   error: string | null;
 }
 interface CaseRow {
@@ -82,7 +86,10 @@ interface StatusSummary {
 const fmt$ = (n: number | null | undefined, dp = 0) =>
   n === null || n === undefined
     ? "-"
-    : n.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
+    : n.toLocaleString("en-US", {
+        minimumFractionDigits: dp,
+        maximumFractionDigits: dp,
+      });
 const fmtAge = (ms: number | null | undefined) => {
   if (ms === null || ms === undefined) return "-";
   if (ms < 1000) return "<1s";
@@ -91,14 +98,49 @@ const fmtAge = (ms: number | null | undefined) => {
 };
 const fmtUnits = (base: string) => (Number(base) / 1e6).toFixed(2);
 const fmtPctFromBps = (bps: number | null | undefined) =>
-  bps === null || bps === undefined ? "-" : `${(Math.abs(bps) / 100).toFixed(2)}%`;
+  bps === null || bps === undefined
+    ? "-"
+    : `${(Math.abs(bps) / 100).toFixed(2)}%`;
+const shortId = (id: string | null | undefined) =>
+  id ? `${id.slice(0, 6)}...${id.slice(-4)}` : "-";
+
+function keeperOutcome(row: KeeperRow) {
+  if (row.outcome === "error") {
+    return {
+      label: "Redeem needs attention",
+      detail: row.error ?? "keeper attempt failed",
+      tone: "bad" as const,
+    };
+  }
+  if (row.outcome === "raced") {
+    return {
+      label: "Paid by external keeper",
+      detail: row.executor
+        ? `payout landed in manager; executor ${shortId(row.executor)}`
+        : "payout landed in manager before UpDown keeper sent a tx",
+      tone: "good" as const,
+    };
+  }
+  return {
+    label: "Paid by UpDown keeper",
+    detail: "payout landed in manager",
+    tone: "good" as const,
+  };
+}
 
 function predictStatus(value: unknown) {
   if (!value || typeof value !== "object") {
-    return { status: "-", lagSeconds: null as number | null, lagText: "server status unavailable" };
+    return {
+      status: "-",
+      lagSeconds: null as number | null,
+      lagText: "server status unavailable",
+    };
   }
   const body = value as Record<string, unknown>;
-  const lag = typeof body.max_time_lag_seconds === "number" ? body.max_time_lag_seconds : null;
+  const lag =
+    typeof body.max_time_lag_seconds === "number"
+      ? body.max_time_lag_seconds
+      : null;
   return {
     status: typeof body.status === "string" ? body.status : "-",
     lagSeconds: lag,
@@ -124,7 +166,10 @@ function Panel({
         <div>
           <h2 className="text-sm font-medium">{title}</h2>
           {detail && (
-            <p className="mt-1 text-xs leading-5" style={{ color: "var(--ink-2)" }}>
+            <p
+              className="mt-1 text-xs leading-5"
+              style={{ color: "var(--ink-2)" }}
+            >
               {detail}
             </p>
           )}
@@ -148,13 +193,21 @@ function EvidenceCard({
   support: string;
   tone?: "neutral" | "good" | "bad";
 }) {
-  const color = tone === "good" ? "var(--win)" : tone === "bad" ? "var(--loss)" : "var(--accent)";
+  const color =
+    tone === "good"
+      ? "var(--win)"
+      : tone === "bad"
+        ? "var(--loss)"
+        : "var(--accent)";
   return (
     <section
       className="flex min-w-0 flex-col gap-3 rounded-[var(--radius-card)] border p-5"
       style={{ background: "var(--surface)", borderColor: "var(--border)" }}
     >
-      <p className="text-xs font-medium uppercase tracking-normal" style={{ color: "var(--ink-2)" }}>
+      <p
+        className="text-xs font-medium uppercase tracking-normal"
+        style={{ color: "var(--ink-2)" }}
+      >
         {question}
       </p>
       <p className="text-xl font-medium leading-tight" style={{ color }}>
@@ -181,7 +234,12 @@ function Metric({
   tone?: "neutral" | "good" | "bad";
   title?: string;
 }) {
-  const color = tone === "good" ? "var(--win)" : tone === "bad" ? "var(--loss)" : "var(--ink)";
+  const color =
+    tone === "good"
+      ? "var(--win)"
+      : tone === "bad"
+        ? "var(--loss)"
+        : "var(--ink)";
   return (
     <div title={title} className="min-w-0">
       <p className="text-xs" style={{ color: "var(--ink-2)" }}>
@@ -216,8 +274,20 @@ function Sparkline({
     .filter(Boolean)
     .join(" ");
   return (
-    <svg viewBox="0 0 100 42" className="h-20 w-full" preserveAspectRatio="none" aria-hidden>
-      <line x1="0" y1="38" x2="100" y2="38" stroke="var(--border)" strokeWidth="1" />
+    <svg
+      viewBox="0 0 100 42"
+      className="h-20 w-full"
+      preserveAspectRatio="none"
+      aria-hidden
+    >
+      <line
+        x1="0"
+        y1="38"
+        x2="100"
+        y2="38"
+        stroke="var(--border)"
+        strokeWidth="1"
+      />
       <polyline points={coords} fill="none" stroke={tone} strokeWidth="1.8" />
     </svg>
   );
@@ -235,13 +305,21 @@ function DeviationBars({ rows }: { rows: QuotePoint[] }) {
     >
       {last.map((r) => {
         const h = Math.max(3, (Math.abs(r.deviationBps) / max) * 88);
-        const color = r.expensive ? "var(--accent)" : r.side === "UP" ? "var(--win)" : "var(--loss)";
+        const color = r.expensive
+          ? "var(--accent)"
+          : r.side === "UP"
+            ? "var(--win)"
+            : "var(--loss)";
         return (
           <div
             key={`${r.tMs}:${r.side}:${r.passId}`}
             title={`${r.side} ${r.deviationBps}bps vs fair, ask ${(r.ask * 100).toFixed(1)}%`}
             className="w-full rounded-t-sm"
-            style={{ height: h, background: color, opacity: r.expensive ? 1 : 0.55 }}
+            style={{
+              height: h,
+              background: color,
+              opacity: r.expensive ? 1 : 0.55,
+            }}
           />
         );
       })}
@@ -249,12 +327,26 @@ function DeviationBars({ rows }: { rows: QuotePoint[] }) {
   );
 }
 
-function PipelineRow({ label, age, warnAt }: { label: string; age: number | null; warnAt: number }) {
+function PipelineRow({
+  label,
+  age,
+  warnAt,
+}: {
+  label: string;
+  age: number | null;
+  warnAt: number;
+}) {
   const stale = age !== null && age > warnAt;
   return (
-    <div className="flex items-center justify-between border-b py-2 text-sm last:border-b-0" style={{ borderColor: "var(--border)" }}>
+    <div
+      className="flex items-center justify-between border-b py-2 text-sm last:border-b-0"
+      style={{ borderColor: "var(--border)" }}
+    >
       <span>{label}</span>
-      <span className="num" style={{ color: stale ? "var(--loss)" : "var(--ink-2)" }}>
+      <span
+        className="num"
+        style={{ color: stale ? "var(--loss)" : "var(--ink-2)" }}
+      >
         {fmtAge(age)}
       </span>
     </div>
@@ -281,7 +373,10 @@ export default function StatusPage() {
     try {
       const res = await fetch(`${API}/status/summary`, { cache: "no-store" });
       const json = (await res.json()) as StatusSummary | { error?: string };
-      if (!res.ok) throw new Error("error" in json && json.error ? json.error : `api ${res.status}`);
+      if (!res.ok)
+        throw new Error(
+          "error" in json && json.error ? json.error : `api ${res.status}`,
+        );
       setSummary(json as StatusSummary);
       setErr(null);
     } catch (e) {
@@ -301,7 +396,8 @@ export default function StatusPage() {
   const quoteFresh = (summary?.lags.quoteAuditMs ?? Infinity) < 90_000;
   const vaultFresh = (summary?.lags.vaultSnapshotMs ?? Infinity) < 120_000;
   const poolMatches = Math.abs(summary?.vaultCheck.diffPct ?? Infinity) <= 0.05;
-  const payoutCount = (summary?.keeperTotals.redeemed ?? 0) + (summary?.keeperTotals.raced ?? 0);
+  const payoutCount =
+    (summary?.keeperTotals.redeemed ?? 0) + (summary?.keeperTotals.raced ?? 0);
   const latestDeviation = newestQuote?.deviationBps ?? null;
   const latestDeviationSide =
     newestQuote && latestDeviation !== null
@@ -322,10 +418,16 @@ export default function StatusPage() {
           <Link href="/" className="text-sm" style={{ color: "var(--ink-2)" }}>
             Bet
           </Link>
-          <Link href="/lp" className="text-sm" style={{ color: "var(--ink-2)" }}>
+          <Link
+            href="/lp"
+            className="text-sm"
+            style={{ color: "var(--ink-2)" }}
+          >
             LP
           </Link>
-          <h1 className="font-[family-name:var(--font-serif)] text-2xl font-medium">Status</h1>
+          <h1 className="font-[family-name:var(--font-serif)] text-2xl font-medium">
+            Status
+          </h1>
         </div>
         <AccountCorner />
       </header>
@@ -337,7 +439,10 @@ export default function StatusPage() {
         <p className="font-[family-name:var(--font-serif)] text-2xl font-medium leading-tight">
           UpDown is live: pricing checked, pool mirrored, payouts tracked.
         </p>
-        <p className="mt-2 max-w-2xl text-sm leading-5" style={{ color: "var(--ink-2)" }}>
+        <p
+          className="mt-2 max-w-2xl text-sm leading-5"
+          style={{ color: "var(--ink-2)" }}
+        >
           This page is the evidence layer behind the simple Bet and LP screens.
         </p>
       </section>
@@ -345,7 +450,11 @@ export default function StatusPage() {
       {err && (
         <div
           className="rounded-[var(--radius-card)] border px-4 py-3 text-sm"
-          style={{ background: "var(--surface)", borderColor: "var(--border)", color: "var(--loss)" }}
+          style={{
+            background: "var(--surface)",
+            borderColor: "var(--border)",
+            color: "var(--loss)",
+          }}
         >
           Status API unreachable: {err}
         </div>
@@ -363,7 +472,11 @@ export default function StatusPage() {
             <Panel title="Degraded sources">
               <div className="grid gap-2 sm:grid-cols-2">
                 {summary.degraded.map((d) => (
-                  <div key={d.source} className="rounded-[var(--radius-card)] border p-3 text-xs" style={{ borderColor: "var(--border)" }}>
+                  <div
+                    key={d.source}
+                    className="rounded-[var(--radius-card)] border p-3 text-xs"
+                    style={{ borderColor: "var(--border)" }}
+                  >
                     <p className="font-medium">{d.source}</p>
                     <p className="mt-1" style={{ color: "var(--ink-2)" }}>
                       {d.error}
@@ -399,7 +512,7 @@ export default function StatusPage() {
             <EvidenceCard
               question="Do winnings get paid automatically?"
               verdict={payoutCount > 0 ? "Tracked" : "Ready"}
-              sentence="Keeper records direct redeems and third-party raced arrivals as paid outcomes."
+              sentence="Winnings land in the user's manager balance; external keeper wins are labeled as paid."
               support={`${payoutCount} paid outcome(s), ${summary.appUsers} watched user(s)`}
               tone={payoutCount > 0 ? "good" : "neutral"}
             />
@@ -407,9 +520,12 @@ export default function StatusPage() {
 
           <div className="grid gap-4 lg:grid-cols-2">
             <Panel title="Price check">
-              <p className="text-sm leading-5" style={{ color: "var(--ink-2)" }}>
-                Our engine re-prices every UP/DOWN quote; orange bars mean the protocol quote
-                looked expensive.
+              <p
+                className="text-sm leading-5"
+                style={{ color: "var(--ink-2)" }}
+              >
+                Our engine re-prices every UP/DOWN quote; orange bars mean the
+                protocol quote looked expensive.
               </p>
               <div className="grid grid-cols-3 gap-3">
                 <Metric
@@ -417,20 +533,33 @@ export default function StatusPage() {
                   value={`${fmtPctFromBps(summary.quoteDeviation.avgAbsDeviationBps)}`}
                   title={`${fmt$(summary.quoteDeviation.avgAbsDeviationBps)}bps average absolute deviation`}
                 />
-                <Metric label="Expensive checks" value={String(summary.quoteDeviation.expensiveCount)} />
+                <Metric
+                  label="Expensive checks"
+                  value={String(summary.quoteDeviation.expensiveCount)}
+                />
                 <Metric
                   label="Latest check"
-                  value={newestQuote ? `${fmtPctFromBps(newestQuote.deviationBps)}` : "-"}
+                  value={
+                    newestQuote
+                      ? `${fmtPctFromBps(newestQuote.deviationBps)}`
+                      : "-"
+                  }
                   tone={newestQuote?.expensive ? "bad" : "neutral"}
                   title={latestDeviationSide}
                 />
               </div>
               <DeviationBars rows={summary.quoteDeviation.rows} />
-              <details className="border-t pt-3 text-xs" style={{ borderColor: "var(--border)" }}>
-                <summary className="cursor-pointer font-medium">Details</summary>
+              <details
+                className="border-t pt-3 text-xs"
+                style={{ borderColor: "var(--border)" }}
+              >
+                <summary className="cursor-pointer font-medium">
+                  Details
+                </summary>
                 <p className="mt-2 leading-5" style={{ color: "var(--ink-2)" }}>
                   Latest check: {latestDeviationSide}. Average difference is{" "}
-                  {fmt$(summary.quoteDeviation.avgAbsDeviationBps)}bps across recent checks.
+                  {fmt$(summary.quoteDeviation.avgAbsDeviationBps)}bps across
+                  recent checks.
                 </p>
               </details>
             </Panel>
@@ -451,29 +580,71 @@ export default function StatusPage() {
                   tone={poolMatches ? "good" : "bad"}
                 />
               </div>
-              <Sparkline points={summary.vaultSeries.map((p) => p.sharePrice)} />
+              <Sparkline
+                points={summary.vaultSeries.map((p) => p.sharePrice)}
+              />
               <div className="grid grid-cols-2 gap-3">
-                <Metric label="PLP share price" value={latestVault?.sharePrice?.toFixed(6) ?? "-"} />
-                <Metric label="Open bets could win" value={`$${fmt$(latestVault?.totalMaxPayoutUsd)}`} />
+                <Metric
+                  label="PLP share price"
+                  value={latestVault?.sharePrice?.toFixed(6) ?? "-"}
+                />
+                <Metric
+                  label="Open bets could win"
+                  value={`$${fmt$(latestVault?.totalMaxPayoutUsd)}`}
+                />
               </div>
             </Panel>
 
             <Panel title="Freshness">
-              <p className="text-sm leading-5" style={{ color: "var(--ink-2)" }}>
-                The app only enables betting when local pricing and vault data are recent enough.
+              <p
+                className="text-sm leading-5"
+                style={{ color: "var(--ink-2)" }}
+              >
+                The app only enables betting when local pricing and vault data
+                are recent enough.
               </p>
               <div>
-                <PipelineRow label="Quote audit" age={summary.lags.quoteAuditMs} warnAt={90_000} />
-                <PipelineRow label="Vault snapshot" age={summary.lags.vaultSnapshotMs} warnAt={120_000} />
-                <PipelineRow label="Oracle list" age={summary.lags.oracleListMs} warnAt={180_000} />
-                <PipelineRow label="Keeper ledger" age={summary.lags.keeperLedgerMs} warnAt={3_600_000} />
+                <PipelineRow
+                  label="Quote audit"
+                  age={summary.lags.quoteAuditMs}
+                  warnAt={90_000}
+                />
+                <PipelineRow
+                  label="Vault snapshot"
+                  age={summary.lags.vaultSnapshotMs}
+                  warnAt={120_000}
+                />
+                <PipelineRow
+                  label="Oracle list"
+                  age={summary.lags.oracleListMs}
+                  warnAt={180_000}
+                />
+                <PipelineRow
+                  label="Keeper ledger"
+                  age={summary.lags.keeperLedgerMs}
+                  warnAt={3_600_000}
+                />
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <Metric label="Predict server" value={server.status} tone={server.status === "OK" ? "good" : "bad"} />
-                <Metric label="Server lag" value={server.lagSeconds === null ? "-" : `${server.lagSeconds}s`} />
+                <Metric
+                  label="Predict server"
+                  value={server.status}
+                  tone={server.status === "OK" ? "good" : "bad"}
+                />
+                <Metric
+                  label="Server lag"
+                  value={
+                    server.lagSeconds === null ? "-" : `${server.lagSeconds}s`
+                  }
+                />
               </div>
-              <details className="border-t pt-3 text-xs" style={{ borderColor: "var(--border)" }}>
-                <summary className="cursor-pointer font-medium">Details</summary>
+              <details
+                className="border-t pt-3 text-xs"
+                style={{ borderColor: "var(--border)" }}
+              >
+                <summary className="cursor-pointer font-medium">
+                  Details
+                </summary>
                 <div className="mt-3">
                   <JsonPreview value={summary.lags.predictServer} />
                 </div>
@@ -481,13 +652,31 @@ export default function StatusPage() {
             </Panel>
 
             <Panel title="Auto-payout proof">
-              <p className="text-sm leading-5" style={{ color: "var(--ink-2)" }}>
-                Redeemed and raced both mean the user's manager got paid. Errors stay visible.
+              <p
+                className="text-sm leading-5"
+                style={{ color: "var(--ink-2)" }}
+              >
+                Payouts settle into the user's PredictManager balance. External
+                keeper claims are still successful paid outcomes.
               </p>
               <div className="grid grid-cols-3 gap-3">
-                <Metric label="Redeemed" value={String(summary.keeperTotals.redeemed ?? 0)} tone="good" />
-                <Metric label="Raced" value={String(summary.keeperTotals.raced ?? 0)} tone="good" />
-                <Metric label="Errors" value={String(summary.keeperTotals.error ?? 0)} tone={(summary.keeperTotals.error ?? 0) > 0 ? "bad" : "neutral"} />
+                <Metric
+                  label="UpDown paid"
+                  value={String(summary.keeperTotals.redeemed ?? 0)}
+                  tone="good"
+                />
+                <Metric
+                  label="External paid"
+                  value={String(summary.keeperTotals.raced ?? 0)}
+                  tone="good"
+                />
+                <Metric
+                  label="Errors"
+                  value={String(summary.keeperTotals.error ?? 0)}
+                  tone={
+                    (summary.keeperTotals.error ?? 0) > 0 ? "bad" : "neutral"
+                  }
+                />
               </div>
               <div className="flex flex-col gap-2">
                 {summary.keeperLedger.length === 0 ? (
@@ -495,39 +684,84 @@ export default function StatusPage() {
                     No keeper ledger rows yet.
                   </p>
                 ) : (
-                  summary.keeperLedger.slice(0, 5).map((r) => (
-                    <a
-                      key={`${r.tMs}:${r.managerId}:${r.oracleId}:${r.side}`}
-                      href={r.digest ? `https://suiscan.xyz/testnet/tx/${r.digest}` : `https://suiscan.xyz/testnet/object/${r.managerId}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center justify-between gap-3 rounded-[var(--radius-card)] border px-3 py-2 text-xs"
-                      style={{ borderColor: "var(--border)" }}
-                      title={r.error ?? undefined}
-                    >
-                      <span style={{ color: r.outcome === "error" ? "var(--loss)" : "var(--ink)" }}>
-                        {r.outcome} {r.side}
-                      </span>
-                      <span className="num" style={{ color: "var(--ink-2)" }}>
-                        {fmtUnits(r.quantity)} dUSDC
-                      </span>
-                      <span className="num" style={{ color: "var(--ink-2)" }}>
-                        {new Date(r.tMs).toLocaleTimeString("en-US", { hour12: false })}
-                      </span>
-                    </a>
-                  ))
+                  summary.keeperLedger.slice(0, 5).map((r) => {
+                    const outcome = keeperOutcome(r);
+                    const proofDigest = r.proofDigest ?? r.digest;
+                    const href = proofDigest
+                      ? suivisionTxUrl(proofDigest)
+                      : suiscanObjectUrl(r.managerId);
+                    const color =
+                      outcome.tone === "bad" ? "var(--loss)" : "var(--win)";
+                    return (
+                      <a
+                        key={`${r.tMs}:${r.managerId}:${r.oracleId}:${r.side}`}
+                        href={href}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-[var(--radius-card)] border px-3 py-2 text-xs sm:grid-cols-[minmax(0,1fr)_auto_auto]"
+                        style={{ borderColor: "var(--border)" }}
+                        title={r.error ?? outcome.detail}
+                      >
+                        <span className="min-w-0">
+                          <span
+                            className="block truncate font-medium"
+                            style={{ color }}
+                          >
+                            {outcome.label} · {r.side}
+                          </span>
+                          <span
+                            className="block truncate"
+                            style={{ color: "var(--ink-2)" }}
+                          >
+                            {outcome.detail}
+                          </span>
+                        </span>
+                        <span
+                          className="num self-center"
+                          style={{ color: "var(--ink-2)" }}
+                        >
+                          {fmtUnits(r.quantity)} dUSDC
+                        </span>
+                        <span
+                          className="num hidden self-center sm:inline"
+                          style={{ color: "var(--ink-2)" }}
+                        >
+                          {proofDigest
+                            ? shortId(proofDigest)
+                            : new Date(r.tMs).toLocaleTimeString("en-US", {
+                                hour12: false,
+                              })}
+                        </span>
+                      </a>
+                    );
+                  })
                 )}
               </div>
               <div className="flex flex-col gap-2">
                 {summary.cases.map((c) => (
-                  <div key={c.title} className="rounded-[var(--radius-card)] border p-3 text-xs" style={{ borderColor: "var(--border)" }}>
+                  <div
+                    key={c.title}
+                    className="rounded-[var(--radius-card)] border p-3 text-xs"
+                    style={{ borderColor: "var(--border)" }}
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <p className="font-medium">{c.title}</p>
-                      <span className="num" style={{ color: c.status === "waiting" ? "var(--ink-2)" : "var(--win)" }}>
+                      <span
+                        className="num"
+                        style={{
+                          color:
+                            c.status === "waiting"
+                              ? "var(--ink-2)"
+                              : "var(--win)",
+                        }}
+                      >
                         {c.status}
                       </span>
                     </div>
-                    <p className="mt-1 leading-5" style={{ color: "var(--ink-2)" }}>
+                    <p
+                      className="mt-1 leading-5"
+                      style={{ color: "var(--ink-2)" }}
+                    >
                       {c.detail}
                     </p>
                   </div>
@@ -545,7 +779,8 @@ export default function StatusPage() {
                     className="rounded-[var(--radius-card)] border px-3 py-2 text-sm"
                     style={{
                       borderColor: "var(--border)",
-                      color: a.level === "warn" ? "var(--loss)" : "var(--ink-2)",
+                      color:
+                        a.level === "warn" ? "var(--loss)" : "var(--ink-2)",
                     }}
                   >
                     {a.message}
@@ -557,8 +792,16 @@ export default function StatusPage() {
         </>
       )}
 
-      <footer className="pt-2 text-center text-xs" style={{ color: "var(--ink-2)" }}>
-        Generated {summary ? new Date(summary.generatedAt).toLocaleString("en-US", { hour12: false }) : "-"}
+      <footer
+        className="pt-2 text-center text-xs"
+        style={{ color: "var(--ink-2)" }}
+      >
+        Generated{" "}
+        {summary
+          ? new Date(summary.generatedAt).toLocaleString("en-US", {
+              hour12: false,
+            })
+          : "-"}
       </footer>
     </main>
   );
