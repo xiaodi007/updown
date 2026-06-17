@@ -1,20 +1,30 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import {
+  chainConfig,
   findRedeemedEventForPosition,
   findManagerIds,
+  makeClient,
   managerBalance,
   managerPositions,
+  protocolActivitySummary,
   recentRedeemedPositions,
+  walletLpEvents,
 } from "@updown/chain";
 import { lpLossProbability, stressTest } from "@updown/core";
 import { prisma, touchAppUser } from "./db.js";
+import { summarizeLpPosition, summarizePortfolio } from "./portfolio.js";
 import {
   faucet,
   sponsorAddress,
   sponsorTransaction,
   submitSponsored,
 } from "./sponsor.js";
+import {
+  parseSnapshotRawJson,
+  rollingApySeries,
+  vaultEconomicFields,
+} from "./vaultMetrics.js";
 
 const app = Fastify({ logger: false });
 
@@ -36,6 +46,8 @@ console.log(`sponsor: ${sponsorAddress}`);
 const PORT = Number(process.env.PORT ?? 8787);
 const FRESH_MS = 90_000; // quote older than this = stale → UI disables buttons
 const LIVE_MARKET_LIMIT = 20;
+const PLP_TYPE = `${chainConfig.predictPackage}::plp::PLP`;
+const chainClient = makeClient();
 
 app.get("/healthz", async () => ({ ok: true }));
 
@@ -170,6 +182,37 @@ app.get("/markets/live", async () => {
   };
 });
 
+let activityCache: { at: number; payload: unknown } | null = null;
+
+app.get("/activity/summary", async () => {
+  if (activityCache && Date.now() - activityCache.at < 12_000) {
+    return activityCache.payload;
+  }
+  try {
+    const payload = await protocolActivitySummary({
+      server: SERVER,
+      predictId: PREDICT_ID,
+      limit: 48,
+    });
+    activityCache = { at: Date.now(), payload };
+    return payload;
+  } catch (err) {
+    return {
+      generatedAt: new Date().toISOString(),
+      stats: {
+        bettorWallets24h: 0,
+        betCount24h: 0,
+        betCost24hUsd: 0,
+        livePayoutUsd: 0,
+        lpSuppliers24h: 0,
+        lpNetInflow24hUsd: 0,
+      },
+      events: [],
+      degraded: [{ source: "activity-summary", error: (err as Error).message }],
+    };
+  }
+});
+
 /**
  * Be-the-House screen: latest vault snapshot + the honest risk numbers.
  * Monte Carlo resamples OUR dense share-price observations (20s cadence,
@@ -191,6 +234,35 @@ interface FlowPoint {
 const usd = (s: string | null) => (s === null ? null : Number(s) / 1e6);
 const ageMs = (d: Date | null | undefined) =>
   d ? Date.now() - d.getTime() : null;
+
+async function liveVaultSummary(): Promise<Record<string, unknown> | null> {
+  const res = await fetch(`${SERVER}/predicts/${PREDICT_ID}/vault/summary`, {
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as Record<string, unknown>;
+}
+
+async function plpBalance(owner: string): Promise<string> {
+  try {
+    const balance = await chainClient.getBalance({ owner, coinType: PLP_TYPE });
+    return balance.balance.balance;
+  } catch {
+    return "0";
+  }
+}
+
+function latestSharePrice(v: {
+  vaultValue: string | null;
+  plpTotalSupply: string | null;
+} | null): number | null {
+  if (!v?.vaultValue || !v.plpTotalSupply) return null;
+  const value = Number(v.vaultValue);
+  const supply = Number(v.plpTotalSupply);
+  return Number.isFinite(value) && Number.isFinite(supply) && supply > 0
+    ? value / supply
+    : null;
+}
 
 let riskCache: { at: number; risk: unknown; flows: FlowPoint[] } | null = null;
 
@@ -257,13 +329,27 @@ async function vaultRiskAndFlows(): Promise<{
           timestamp_ms: number;
           share_price: number;
           vault_value: number;
+          total_shares?: number;
         }>;
       };
-      flows = (body.points ?? []).slice(-60).map((p) => ({
-        tMs: p.timestamp_ms,
-        sharePrice: p.share_price,
-        vaultValueUsd: p.vault_value / 1e6,
-      }));
+      // Recompute share price ourselves as value/supply — flow-invariant and
+      // exact. The server's own `share_price` field returns garbage on recent
+      // points (clean fractions like 1.5, 2.0 that don't match value/shares),
+      // which would otherwise spike both the APY series and the track record.
+      flows = (body.points ?? [])
+        .slice(-240)
+        .map((p) => {
+          const sharePrice =
+            p.total_shares && p.total_shares > 0
+              ? p.vault_value / p.total_shares
+              : p.share_price;
+          return {
+            tMs: p.timestamp_ms,
+            sharePrice,
+            vaultValueUsd: p.vault_value / 1e6,
+          };
+        })
+        .filter((p) => Number.isFinite(p.sharePrice) && p.sharePrice > 0);
     }
   } catch {
     // fallback below
@@ -297,6 +383,20 @@ app.get("/vault/summary", async (_req, reply) => {
   const value = num(v.vaultValue);
   const maxPayout = num(v.totalMaxPayout);
   const { risk, flows } = await vaultRiskAndFlows();
+  const liveVault = await liveVaultSummary().catch(() => null);
+  const economics = vaultEconomicFields(
+    liveVault ?? parseSnapshotRawJson(v.rawJson),
+  );
+  const apySeries = rollingApySeries(flows).map((p) => ({
+    tMs: p.tMs,
+    sharePrice: p.sharePrice,
+    apy: p.apy,
+  }));
+  const apy7d =
+    apySeries
+      .slice()
+      .reverse()
+      .find((p) => p.apy !== null)?.apy ?? null;
   return {
     fetchedAt: v.fetchedAt,
     vaultValueUsd: value,
@@ -309,6 +409,12 @@ app.get("/vault/summary", async (_req, reply) => {
       value && maxPayout ? +((maxPayout / value) * 100).toFixed(2) : null,
     risk,
     flows,
+    apySeries,
+    apy7d,
+    netDepositsUsd: economics.netDepositsUsd,
+    totalSuppliedUsd: economics.totalSuppliedUsd,
+    totalWithdrawnUsd: economics.totalWithdrawnUsd,
+    totalHousePnlUsd: economics.totalHousePnlUsd,
   };
 });
 
@@ -381,16 +487,7 @@ app.get("/status/summary", async () => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return (await res.json()) as Record<string, unknown>;
     }),
-    capture("predict-server-vault", null, async () => {
-      const res = await fetch(
-        `${SERVER}/predicts/${PREDICT_ID}/vault/summary`,
-        {
-          signal: AbortSignal.timeout(10000),
-        },
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return (await res.json()) as Record<string, unknown>;
-    }),
+    capture("predict-server-vault", null, () => liveVaultSummary()),
     capture("predict-server-redeems", [], () => recentRedeemedPositions()),
   ]);
 
@@ -418,6 +515,8 @@ app.get("/status/summary", async () => {
       strikeUsd: r.strikeUsd,
       fair: r.fair,
       ask: r.askPrice,
+      ourFair: r.fair,
+      protocolAsk: r.askPrice,
       deviationBps: Math.round(r.deviationBps),
       expensive: r.expensive,
     }));
@@ -533,6 +632,8 @@ app.get("/status/summary", async () => {
       predictServer: predictStatus,
     },
     vaultCheck: {
+      ourVaultValueUsd: localVaultUsd,
+      protocolVaultValueUsd: serverVaultUsd,
       localVaultValueUsd: localVaultUsd,
       serverVaultValueUsd: serverVaultUsd,
       diffUsd: navDiffUsd,
@@ -704,6 +805,50 @@ app.get("/user/:address/positions", async (req, reply) => {
     await Promise.all(managerIds.map((id) => userPositions(address, id)))
   ).flat();
   return aggregateUserPositions(rows);
+});
+
+app.get("/user/:address/portfolio", async (req, reply) => {
+  const { address } = req.params as { address: string };
+  if (!/^0x[0-9a-f]{64}$/.test(address))
+    return reply.code(400).send({ error: "bad address" });
+  const fresh = (req.query as { fresh?: string }).fresh === "1";
+  await touchAppUser(address);
+  const managerIds = await findManagers(address, fresh);
+  const [positions, managerBalances, plpBalanceBase, latestVault, lpEvents] =
+    await Promise.all([
+    Promise.all(managerIds.map((id) => managerPositions(id))).then((rows) =>
+      rows.flat(),
+    ),
+    Promise.all(
+      managerIds.map(async (managerId) => ({
+        managerId,
+        balance: await managerBalance(managerId),
+      })),
+    ),
+      plpBalance(address),
+      prisma.vaultSnapshot.findFirst({
+        orderBy: { id: "desc" },
+        select: { vaultValue: true, plpTotalSupply: true },
+      }),
+      walletLpEvents(address, { server: SERVER, predictId: PREDICT_ID }).catch(
+        () => undefined,
+      ),
+    ]);
+  const sharePrice = latestSharePrice(latestVault);
+  const shares = Number(plpBalanceBase) / 1e6;
+  const lpPosition = summarizeLpPosition({
+    shares,
+    sharePrice,
+    events: lpEvents,
+  });
+
+  return summarizePortfolio({
+    address,
+    managerIds,
+    managerBalances,
+    positions,
+    lpPosition,
+  });
 });
 
 interface SponsorBody {

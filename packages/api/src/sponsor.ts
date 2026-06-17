@@ -14,7 +14,17 @@ import {
  * same threat-shape as a production remote signer, scaled down.
  */
 const client = makeClient();
-const sponsorKeypair = loadKeypair();
+const sponsorKeypair = loadKeypair({
+  privateKey:
+    process.env.API_SUI_PRIVATE_KEY ??
+    process.env.SPONSOR_SUI_PRIVATE_KEY ??
+    process.env.SPONSOR_PRIVATE_KEY,
+  keystoreAddress:
+    process.env.API_SUI_KEYSTORE_ADDRESS ??
+    process.env.SPONSOR_SUI_KEYSTORE_ADDRESS ??
+    process.env.SPONSOR_KEYSTORE_ADDRESS,
+  label: "api sponsor",
+});
 export const sponsorAddress = sponsorKeypair.getPublicKey().toSuiAddress();
 
 const GAS_BUDGET = 50_000_000n; // 0.05 SUI hard cap per sponsored tx
@@ -37,7 +47,12 @@ const ALLOWED_MOVE_CALLS = new Set([
 // non-MoveCall commands needed by the bet + LP flows. TransferObjects only
 // moves sender-owned outputs (sponsor assets never enter the kind), so the
 // threat model stays gas-burning, not theft.
-const ALLOWED_KINDS = new Set(["SplitCoins", "MergeCoins", "MoveCall", "TransferObjects"]);
+const ALLOWED_KINDS = new Set([
+  "SplitCoins",
+  "MergeCoins",
+  "MoveCall",
+  "TransferObjects",
+]);
 
 export interface ValidationResult {
   ok: boolean;
@@ -46,19 +61,29 @@ export interface ValidationResult {
 
 export function validateKind(tx: Transaction): ValidationResult {
   const data = tx.getData();
-  if (data.commands.length === 0) return { ok: false, reason: "empty transaction" };
-  if (data.commands.length > 12) return { ok: false, reason: "too many commands" };
+  if (data.commands.length === 0)
+    return { ok: false, reason: "empty transaction" };
+  if (data.commands.length > 12)
+    return { ok: false, reason: "too many commands" };
   for (const cmd of data.commands) {
-    const kind = Object.keys(cmd).find((k) => (cmd as Record<string, unknown>)[k] != null);
+    const kind = Object.keys(cmd).find(
+      (k) => (cmd as Record<string, unknown>)[k] != null,
+    );
     if (!kind || !ALLOWED_KINDS.has(kind)) {
       return { ok: false, reason: `command ${kind ?? "?"} not allowed` };
     }
     if (kind === "MoveCall") {
-      const mc = (cmd as { MoveCall: { package: string; module: string; function: string } })
-        .MoveCall;
+      const mc = (
+        cmd as {
+          MoveCall: { package: string; module: string; function: string };
+        }
+      ).MoveCall;
       const target = `${mc.package}::${mc.module}::${mc.function}`;
       if (!ALLOWED_MOVE_CALLS.has(target)) {
-        return { ok: false, reason: `target ${mc.module}::${mc.function} not allowed` };
+        return {
+          ok: false,
+          reason: `target ${mc.module}::${mc.function} not allowed`,
+        };
       }
     }
   }
@@ -85,7 +110,8 @@ export async function sponsorTransaction(
   return enqueue(async () => {
     const tx = Transaction.fromKind(fromBase64(txKindB64));
     const verdict = validateKind(tx);
-    if (!verdict.ok) throw Object.assign(new Error(verdict.reason), { statusCode: 403 });
+    if (!verdict.ok)
+      throw Object.assign(new Error(verdict.reason), { statusCode: 403 });
 
     tx.setSender(senderAddress);
     tx.setGasOwner(sponsorAddress);
@@ -98,7 +124,8 @@ export async function sponsorTransaction(
     const gas = coins.objects
       .filter((c) => BigInt(c.balance) >= GAS_BUDGET)
       .sort((a, b) => Number(BigInt(b.balance) - BigInt(a.balance)))[0];
-    if (!gas) throw Object.assign(new Error("sponsor out of gas"), { statusCode: 503 });
+    if (!gas)
+      throw Object.assign(new Error("sponsor out of gas"), { statusCode: 503 });
     tx.setGasPayment([
       { objectId: gas.objectId, version: gas.version, digest: gas.digest },
     ]);
@@ -129,21 +156,26 @@ export async function faucet(address: string): Promise<{ digest: string }> {
   return enqueue(async () => {
     const last = lastGrant.get(address) ?? 0;
     if (Date.now() - last < 3_600_000) {
-      throw Object.assign(new Error("faucet cooldown (1h)"), { statusCode: 429 });
+      throw Object.assign(new Error("faucet cooldown (1h)"), {
+        statusCode: 429,
+      });
     }
     const bal = await client.getBalance({
       owner: address,
       coinType: chainConfig.dusdcType,
     });
     if (BigInt(bal.balance.balance) >= 50_000_000n) {
-      throw Object.assign(new Error("balance already sufficient"), { statusCode: 400 });
+      throw Object.assign(new Error("balance already sufficient"), {
+        statusCode: 400,
+      });
     }
     const coins = await client.listCoins({
       owner: sponsorAddress,
       coinType: chainConfig.dusdcType,
     });
     const coin = coins.objects[0];
-    if (!coin) throw Object.assign(new Error("faucet empty"), { statusCode: 503 });
+    if (!coin)
+      throw Object.assign(new Error("faucet empty"), { statusCode: 503 });
 
     const tx = new Transaction();
     const [grant] = tx.splitCoins(tx.object(coin.objectId), [
