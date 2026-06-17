@@ -9,8 +9,12 @@ import {
   findManagerIds,
   loadKeypair,
   makeClient,
+  makeEventClient,
   managerPositions,
+  oracleSettledEventType,
+  queryOracleSettledEvents,
   txResultStatus,
+  type OracleSettledEvent,
   type PositionSummary,
 } from "@updown/chain";
 
@@ -22,8 +26,10 @@ import {
  * "raced" (someone else redeemed first) is a SUCCESS outcome for the user.
  * We detect arrival, not win races.
  *
- * Settlement detection rides the indexer's Oracle table (60s slow loop);
- * keeper signs with its OWN key (≠ api sponsor) so the two never contend
+ * Settlement detection is event-driven: poll Sui OracleSettled events directly,
+ * then redeem using the event's settlement price instead of waiting for the
+ * indexer slow loop. A low-frequency full scan remains as a safety net.
+ * The keeper signs with its OWN key (≠ api sponsor) so the two never contend
  * for the same gas coins.
  */
 
@@ -36,16 +42,33 @@ const databaseUrl =
 const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
 
 const client = makeClient();
-const keypair = loadKeypair();
+const eventClient = makeEventClient();
+const keypair = loadKeypair({
+  privateKey:
+    process.env.KEEPER_SUI_PRIVATE_KEY ?? process.env.KEEPER_PRIVATE_KEY,
+  keystoreAddress:
+    process.env.KEEPER_SUI_KEYSTORE_ADDRESS ??
+    process.env.KEEPER_KEYSTORE_ADDRESS,
+  label: "keeper",
+});
 const keeperAddress = keypair.getPublicKey().toSuiAddress();
 
-const SCAN_INTERVAL_MS = Number(process.env.KEEPER_INTERVAL_MS ?? 10_000);
+const EVENT_POLL_MS = Number(process.env.KEEPER_EVENT_POLL_MS ?? 1_000);
+const FALLBACK_SCAN_INTERVAL_MS = Number(
+  process.env.KEEPER_FALLBACK_INTERVAL_MS ??
+    process.env.KEEPER_INTERVAL_MS ??
+    60_000,
+);
+const EVENT_PAGE_LIMIT = Number(process.env.KEEPER_EVENT_PAGE_LIMIT ?? 50);
 const MANAGER_CACHE_MS = 60_000; // manager creation is rare; don't refetch /managers every pass
 const LOW_GAS_WARN = 20_000_000n; // 0.02 SUI
 // winning positions closed before we ever attempted = third party paid the user
 // out first. Ledger that as "raced" too — but only for recent expiries, so a
 // keeper (re)start doesn't backfill ancient history as fake arrivals.
 const ARRIVAL_WINDOW_MS = 2 * 3_600_000;
+const EVENT_STARTUP_WINDOW_MS = Number(
+  process.env.KEEPER_EVENT_STARTUP_WINDOW_MS ?? ARRIVAL_WINDOW_MS,
+);
 
 // extra managers to watch beyond registered users (e.g. our own dev manager)
 const extraManagers = (
@@ -73,6 +96,16 @@ const positionKey = (p: PositionSummary) =>
 
 const fmt = (base: string) =>
   (Number(base) / 10 ** chainConfig.dusdcDecimals).toFixed(6);
+
+interface SettlementSignal {
+  oracleId: string;
+  settlementPrice: string;
+}
+
+interface ScanOptions {
+  oracleIds?: Set<string>;
+  settlements?: Map<string, SettlementSignal>;
+}
 
 async function cachedManagerIds(address: string): Promise<string[]> {
   const hit = managerCache.get(address);
@@ -169,9 +202,7 @@ async function redeem(p: PositionSummary): Promise<void> {
   });
   const status = txResultStatus(out);
   if (status.status !== "success") {
-    throw new Error(
-      `tx ${status.digest} failed: ${status.error ?? "unknown"}`,
-    );
+    throw new Error(`tx ${status.digest} failed: ${status.error ?? "unknown"}`);
   }
   await recordOutcome(p, "redeemed", { digest: status.digest });
   console.log(
@@ -205,7 +236,7 @@ async function handleCandidate(p: PositionSummary): Promise<void> {
       return;
     }
     const attempts = (b?.attempts ?? 0) + 1;
-    const delay = Math.min(SCAN_INTERVAL_MS * 2 ** attempts, 600_000);
+    const delay = Math.min(FALLBACK_SCAN_INTERVAL_MS * 2 ** attempts, 600_000);
     backoff.set(k, { nextAt: Date.now() + delay, attempts });
     console.error(
       `[redeem] ✗ attempt ${attempts} ${k.slice(0, 40)}…: ${message}`,
@@ -217,7 +248,7 @@ async function handleCandidate(p: PositionSummary): Promise<void> {
   }
 }
 
-async function scanOnce(): Promise<void> {
+async function scanOnce(options: ScanOptions = {}): Promise<void> {
   const users = await prisma.appUser.findMany({ select: { address: true } });
   const managerIds = new Set<string>(extraManagers);
   for (const u of users) {
@@ -228,7 +259,12 @@ async function scanOnce(): Promise<void> {
   const positions: PositionSummary[] = [];
   for (const id of managerIds) {
     try {
-      positions.push(...(await managerPositions(id)));
+      const rows = await managerPositions(id);
+      positions.push(
+        ...rows.filter(
+          (p) => !options.oracleIds || options.oracleIds.has(p.oracleId),
+        ),
+      );
     } catch {
       // server hiccup — next pass retries
     }
@@ -240,6 +276,13 @@ async function scanOnce(): Promise<void> {
     select: { oracleId: true, status: true, settlementPrice: true },
   });
   const byId = new Map(oracles.map((o) => [o.oracleId, o]));
+  for (const [oracleId, settlement] of options.settlements ?? []) {
+    byId.set(oracleId, {
+      oracleId,
+      status: "settled",
+      settlementPrice: settlement.settlementPrice,
+    });
+  }
 
   for (const p of positions) {
     const oracle = byId.get(p.oracleId);
@@ -270,6 +313,71 @@ async function scanOnce(): Promise<void> {
   }
 }
 
+function settlementSignals(
+  events: OracleSettledEvent[],
+): Map<string, SettlementSignal> {
+  const settlements = new Map<string, SettlementSignal>();
+  for (const e of events) {
+    settlements.set(e.oracleId, {
+      oracleId: e.oracleId,
+      settlementPrice: e.settlementPrice,
+    });
+  }
+  return settlements;
+}
+
+async function runScan(label: string, options: ScanOptions = {}) {
+  const t0 = Date.now();
+  await scanOnce(options);
+  const elapsed = Date.now() - t0;
+  if (label !== "event" || elapsed > 500) {
+    console.log(`[scan:${label}] pass in ${elapsed}ms`);
+  }
+}
+
+async function bootstrapSettlementCursor(): Promise<{
+  cursor: OracleSettledEvent["cursor"] | null;
+  settlements: Map<string, SettlementSignal>;
+}> {
+  const { events } = await queryOracleSettledEvents({
+    client: eventClient,
+    limit: EVENT_PAGE_LIMIT,
+    order: "descending",
+  });
+  const cursor = events[0]?.cursor ?? null;
+  const cutoff = Date.now() - EVENT_STARTUP_WINDOW_MS;
+  const recent = events
+    .filter((e) => !e.timestampMs || e.timestampMs >= cutoff)
+    .reverse();
+  return {
+    cursor,
+    settlements: settlementSignals(recent),
+  };
+}
+
+async function pollSettlementEvents(
+  cursor: OracleSettledEvent["cursor"],
+): Promise<{
+  cursor: OracleSettledEvent["cursor"];
+  events: OracleSettledEvent[];
+}> {
+  let nextCursor = cursor;
+  const all: OracleSettledEvent[] = [];
+  for (;;) {
+    const { events } = await queryOracleSettledEvents({
+      client: eventClient,
+      cursor: nextCursor,
+      limit: EVENT_PAGE_LIMIT,
+      order: "ascending",
+    });
+    if (events.length === 0) break;
+    all.push(...events);
+    nextCursor = events[events.length - 1]!.cursor;
+    if (events.length < EVENT_PAGE_LIMIT) break;
+  }
+  return { cursor: nextCursor, events: all };
+}
+
 async function main() {
   const gas = await client.getBalance({
     owner: keeperAddress,
@@ -277,8 +385,10 @@ async function main() {
   });
   console.log(
     `updown keeper — signer ${keeperAddress.slice(0, 10)}… gas ${(Number(gas.balance.balance) / 1e9).toFixed(3)} SUI, ` +
-      `${extraManagers.length} extra manager(s), scan every ${SCAN_INTERVAL_MS / 1000}s`,
+      `${extraManagers.length} extra manager(s), event poll every ${EVENT_POLL_MS / 1000}s, ` +
+      `fallback scan every ${FALLBACK_SCAN_INTERVAL_MS / 1000}s`,
   );
+  console.log(`settlement event: ${oracleSettledEventType}`);
   console.log(
     `db: ${process.env.DATABASE_URL ? "postgres configured" : "local sqlite fallback"}`,
   );
@@ -296,16 +406,74 @@ async function main() {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 
+  let eventCursor: OracleSettledEvent["cursor"] | null = null;
+  try {
+    const boot = await bootstrapSettlementCursor();
+    eventCursor = boot.cursor;
+    console.log(
+      `[event] cursor ${eventCursor ? `${eventCursor.txDigest}:${eventCursor.eventSeq}` : "not ready"}, ` +
+        `startup settlements=${boot.settlements.size}`,
+    );
+    await runScan("startup", { settlements: boot.settlements });
+  } catch (err) {
+    console.error("[event] bootstrap failed:", (err as Error).message);
+    await runScan("startup");
+  }
+  let nextFallbackAt = Date.now() + FALLBACK_SCAN_INTERVAL_MS;
+
   while (!stopping) {
-    const t0 = Date.now();
-    try {
-      await scanOnce();
-    } catch (err) {
-      console.error("[scan] pass failed:", (err as Error).message);
+    if (!eventCursor) {
+      try {
+        const boot = await bootstrapSettlementCursor();
+        eventCursor = boot.cursor;
+        if (eventCursor) {
+          console.log(
+            `[event] cursor ready ${eventCursor.txDigest}:${eventCursor.eventSeq}`,
+          );
+          if (boot.settlements.size > 0) {
+            await runScan("event", {
+              oracleIds: new Set(boot.settlements.keys()),
+              settlements: boot.settlements,
+            });
+          }
+        }
+      } catch (err) {
+        console.error(
+          "[event] bootstrap retry failed:",
+          (err as Error).message,
+        );
+      }
+    } else {
+      try {
+        const polled = await pollSettlementEvents(eventCursor);
+        eventCursor = polled.cursor;
+        if (polled.events.length > 0) {
+          const settlements = settlementSignals(polled.events);
+          for (const e of polled.events) {
+            console.log(
+              `[event] OracleSettled ${e.oracleId.slice(0, 10)}… ` +
+                `price=${e.settlementPrice} digest=${e.digest}`,
+            );
+          }
+          await runScan("event", {
+            oracleIds: new Set(settlements.keys()),
+            settlements,
+          });
+        }
+      } catch (err) {
+        console.error("[event] poll failed:", (err as Error).message);
+      }
     }
-    const elapsed = Date.now() - t0;
-    if (elapsed > 1000) console.log(`[scan] pass in ${elapsed}ms`);
-    await new Promise((r) => setTimeout(r, SCAN_INTERVAL_MS));
+
+    if (Date.now() >= nextFallbackAt) {
+      try {
+        await runScan("fallback");
+      } catch (err) {
+        console.error("[scan:fallback] pass failed:", (err as Error).message);
+      }
+      nextFallbackAt = Date.now() + FALLBACK_SCAN_INTERVAL_MS;
+    }
+    await new Promise((r) => setTimeout(r, EVENT_POLL_MS));
   }
 }
 
