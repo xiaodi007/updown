@@ -16,7 +16,7 @@ D1-D4 主链路已经推进到真实用户下注：核心定价、indexer/audit�
 | 真实下注闭环 | ✅ | `0xada10433…5734` 完成真实下注；两笔同市场 UP mint 聚合为一条 redeemed 仓位 |
 | 链上仓位对账 | ✅ | `/user/:address/positions?fresh=1` 返回 `cost=6819864` / `quantity=10000000` / `status=redeemed` |
 | keeper 自动到账 | ✅ | AppUser 注册表 + 10s 扫描 + `redeem_permissionless` + KeeperRedeem 台账；e2e 见 build-log D4-4 |
-| 当前工作树 | ⚠️ | D6-D8 提交前实现批次进行中：Status/API + Fly/Walrus 配置 + README/runbook 待最终验证/提交 |
+| 当前工作树 | ⚠️ | D6-D8 提交前实现批次进行中：Status/API + VPS/Vercel/Walrus 文档 + README/runbook 待最终验证/提交 |
 
 ## 二、本批接口与行为更新
 
@@ -54,9 +54,9 @@ D1-D4 主链路已经推进到真实用户下注：核心定价、indexer/audit�
 4. ⏳ 验证：停 indexer → 按钮安静置灰；暗/亮双模式手机截图对照表
 
 **D7（6-16~17，留一天缓冲）— 部署 + 提交材料**
-1. ✅ repo-ready：Fly api + worker 配置、Node 22 Dockerfile、release `db:push`、Postgres provider；⏳ live deploy 待 Fly secrets/账号执行
-2. ✅ repo-ready：web `output: "export"` + Walrus deploy script；CORS 支持 `CORS_ORIGINS` 收紧到 Walrus 域；⏳ live Walrus URL 待发布
-3. ✅ README（B 壳 A 核叙事 + 架构图 + 引擎文档 + 验证命令）+ `docs/SUBMISSION.md` runbook
+1. ✅ repo-ready：Node 22 Dockerfile、Postgres provider、VPS Docker Compose 当前部署 runbook；公网 demo 已转向 VPS + Vercel
+2. ✅ repo-ready：web `output: "export"` + Vercel 静态发布；Walrus deploy script 保留为可选生态 artifact
+3. ✅ README（B 壳 A 核叙事 + 架构图 + 引擎文档 + 验证命令）+ `docs/submission.md` + `docs/deployment/current.md` runbook
 4. ⏳ 90 秒 demo 视频；预充值 3-5 个评审钱包（每个 50 dUSDC + 0.1 SUI）
 5. ⏳ 验证：陌生设备公网跑完首单 + LP 存取
 

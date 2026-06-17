@@ -1,27 +1,36 @@
 # UpDown Submission Runbook
 
-## Public Deploy Checklist
+## Public Demo Checklist
 
-- API Fly app `updown-api` is deployed with `DATABASE_URL`, `SUI_PRIVATE_KEY`, `PREDICT_OBJECT`, `PREDICT_SERVER`, and `CORS_ORIGINS`.
-- Worker Fly app `updown-worker` is deployed with the same `DATABASE_URL`, a keeper signer key, and `KEEPER_EXTRA_MANAGERS`.
-- Postgres starts empty; `fly.api.toml` runs `pnpm --filter @updown/indexer db:push` as the release command, then the worker rehydrates market/vault/audit data.
-- Web is statically exported with `NEXT_PUBLIC_API_URL=https://updown-api.fly.dev` and published to Vercel.
-- After the Vercel production URL is known, `CORS_ORIGINS` is set to that origin plus local dev origins if needed.
-- Walrus Sites can be published as an optional artifact, but it does not block the primary demo URL.
+- Public demo entrypoint: `https://out-six-liard.vercel.app`.
+- Backend is running on the VPS Docker Compose stack in
+  [deployment/current.md](deployment/current.md).
+- Browser API calls use `/api/updown/*` rewrites from Vercel to the current
+  Cloudflare quick tunnel backend URL.
+- Google OAuth is configured with the exact public Vercel origin for both
+  Authorized JavaScript origins and Authorized redirect URIs.
+- API sponsor and keeper identities are funded separately; they should not use
+  the same owner account.
+- Walrus Sites can be published as an optional static artifact from
+  `packages/web/out`, but it does not block the primary demo URL.
 
 ## 90 Second Demo Script
 
-1. Open UpDown on the Vercel URL. Show BTC market, countdown, quote freshness, and Up/Down prices.
+1. Open UpDown on the Vercel URL. Show the live DeepBook Predict market,
+   countdown, quote freshness, and Up/Down prices.
 2. Sign in with Google. Place a small Up or Down bet through sponsored gas.
 3. Open the position row and show the Sui transaction digest.
-4. Navigate to Be the House. Supply 1 dUSDC, then withdraw after the confirmation appears.
-5. Navigate to Status. Show NAV mirror, fair-vs-ask deviation, pipeline lag, and keeper ledger/cases.
-6. Close with the thesis: simple consumer shell, independently verified pricing engine, real DeepBook Predict writes.
+4. Navigate to Be the House. Supply 1 dUSDC, then withdraw after confirmation.
+5. Navigate to Status. Show NAV mirror, fair-vs-ask deviation, pipeline lag,
+   and keeper ledger/cases.
+6. Close with the thesis: simple consumer shell, independently verified pricing
+   engine, real DeepBook Predict writes.
 
 ## Judge Wallet Prep
 
-- Preferred path: Google zkLogin + app faucet/sponsorship, no wallet setup.
-- Backup path: prepare 3-5 testnet addresses with at least 50 dUSDC and 0.1 SUI each.
+- Preferred path: Google zkLogin plus app faucet/sponsorship, no wallet setup.
+- Backup path: prepare 3-5 testnet addresses with at least 50 dUSDC and 0.1 SUI
+  each.
 - Keep the sponsor account topped up with SUI gas and dUSDC for the faucet.
 - Keep the keeper account topped up with at least 0.02 SUI.
 
@@ -29,11 +38,11 @@
 
 - `pnpm -r typecheck`
 - `pnpm -r test`
-- Public API:
-  - `/healthz`
-  - `/market/current`
-  - `/vault/summary`
-  - `/status/summary`
+- Public API through Vercel:
+  - `https://out-six-liard.vercel.app/api/updown/healthz`
+  - `https://out-six-liard.vercel.app/api/updown/market/current`
+  - `https://out-six-liard.vercel.app/api/updown/vault/summary`
+  - `https://out-six-liard.vercel.app/api/updown/status/summary`
 - Browser smoke:
   - `/`
   - `/lp`
@@ -48,7 +57,7 @@
 
 ## Submission Artifacts
 
-- Vercel site URL
+- Vercel site URL: `https://out-six-liard.vercel.app`
 - Optional Walrus artifact URL/object
 - GitHub repo URL
 - 90 second video URL

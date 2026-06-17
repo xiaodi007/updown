@@ -2,13 +2,58 @@
 
 > One entry per day: shipped / verified / deviations. Newest first.
 
+## UI clarity pass + server redeploy (2026-06-13)
+
+- [x] UI clarity pass shipped: stronger Up/Down cards with compact payoff/risk
+  rows, structured protocol activity table, LP chart date axes, clearer
+  Portfolio empty states/withdraw manager picker, Evidence calculation/source
+  rows, and multi-market DeepBook Predict wording instead of BTC-only copy.
+- [x] Portfolio `Open` semantics are test-backed: only unexpired positions with
+  nonzero open quantity stay Open; expired unpaid rows move to Settling.
+- [x] Backend redeployed to VPS `/home/ubuntu/apps/updown`: `rsync` source,
+  `docker compose build`, `docker compose run --rm migrate`, and
+  `docker compose up -d`. Public tunnel stayed
+  `https://indiana-else-argue-highways.trycloudflare.com`.
+- [x] Post-deploy API smoke: public tunnel returned 200 for `/healthz`,
+  `/markets/live`, `/activity/summary`, `/vault/summary`, and
+  `/status/summary`; final `/status/summary` reported `degraded=0`, quote lag
+  18.4s, vault lag 17.8s, and keeper totals `redeemed=4`, `raced=1`.
+- [x] Frontend deployed to Vercel production as
+  `dpl_Q6soASPk77dBRMnK6KoS2WcAgxDW`; `vercel inspect
+  https://out-six-liard.vercel.app` shows the public alias on that ready
+  deployment. Direct curl to `*.vercel.app` still times out from this machine
+  because local DNS resolves it to unrelated `199.59.*` addresses.
+- [x] Verified before deploy: `pnpm --filter @updown/api test` 12/12,
+  `pnpm --filter @updown/web typecheck`, `pnpm --filter @updown/web build`,
+  `git diff --check`, and Browser smoke against the exact static export on `/`,
+  `/bet/`, `/lp/`, `/portfolio/`, and `/status/` desktop + 390px mobile.
+
+## Server redeploy + signer split (2026-06-13)
+
+- [x] Backend redeployed to VPS `/home/ubuntu/apps/updown`: `rsync` source, `docker compose build`, `docker compose run --rm migrate`, `docker compose up -d`.
+- [x] Post-deploy smoke: public tunnel returned 200 for `/healthz`, `/markets/live`, `/vault/summary`, `/status/summary`, and `/activity/summary`; final `/status/summary` reported `degraded=0`, quote lag 23.6s, vault lag 1.3s, and keeper totals `redeemed=3`, `raced=1`.
+- [x] Fix: API sponsor and keeper now read service-specific signer env first (`API_SUI_*` and `KEEPER_SUI_*`) before generic `SUI_*` fallback. The remote `.env` already had separate key variables; the old code ignored them, making keeper start with the sponsor identity.
+- [x] Frontend deployed to Vercel production as `dpl_ACuwQFgDjZLdCW2Z9K7FtWR1J2EF`; `vercel inspect https://out-six-liard.vercel.app` shows the public alias on that ready deployment. Local DNS resolves `*.vercel.app` incorrectly on this machine, so direct curl to the alias timed out here.
+- [x] Browser smoke against the exact `packages/web/out` static export via local `serve`: `/`, `/bet`, `/lp`, `/portfolio`, and `/status` all loaded with nav present and zero console errors. Local `serve` cannot apply Vercel's `/api/updown/*` rewrite, so live API was verified separately through the public Cloudflare tunnel.
+- [x] Docs: deployment runbook updated with latest verification time, new live/activity endpoints, `/portfolio` smoke coverage, and signer separation requirements.
+
+## Landing + House APY + Portfolio + Evidence pairing (2026-06-13)
+
+- [x] Routing: `/` is now the landing page (hero + live protocol readout + product paths + activity feed); the trading app moved to `/bet`; `AppNav` links UpDown→`/`, Bet→`/bet`, House→`/lp`, Portfolio→`/portfolio`, Evidence→`/status` with route-aware active state. All internal links + build routes confirmed (7 static routes).
+- [x] House Pool APY: `/vault/summary` additively serves `apySeries`/`apy7d` (rolling 7d annualized from share price), `totalHousePnlUsd` (vault value − net deposits), and `netDeposits/totalSupplied/totalWithdrawn` from the live vault summary. `/lp` shows the APY sparkline + latest 7d APY + house-earned beside the existing risk/stress/track-record cards.
+- [x] Portfolio: new `/user/:addr/portfolio` returns `lpPosition` (shares/sharesUsd/sharePrice/costBasis/appreciation) from PLP wallet balance + the wallet's LP supply/withdraw event history (FIFO cost basis; falls back to current value with `appreciation: null` when events are unavailable). `/portfolio` adds House stake + House gain cards next to realized PnL / app balance / open-at-risk / can-win. Live: user `0xada1…5734` → 3 managers, lpPosition 19.95 shares = $20.00, cost basis $20 (from supply events), appreciation −$0.0005.
+- [x] Evidence pairing: `/status/summary` quote rows expose `ourFair`/`protocolAsk`/`deviationBps`; vault check exposes `ourVaultValueUsd`/`protocolVaultValueUsd`/`diffUsd`/`diffPct`. `/status` Pool check shows App-mirror vs Protocol vs Difference; Price check now shows the latest UP/DOWN pair as "our fair → on-chain ask" (live UP 72.0%→72.9%, DOWN 28.0%→29.1% — our fairs sum to 100%, asks to 102% = the spread). Degraded sources still render `-` + a degraded row.
+- [x] Verified: `pnpm -r typecheck` 6/6; `pnpm --filter @updown/api test` 11/11 (vaultMetrics + portfolio incl. LP appreciation + fallback); `pnpm --filter @updown/web build` (7 routes static). Browser-smoke `/ /bet /lp /portfolio /status` desktop + mobile (375px): zero console errors, zero horizontal overflow.
+- Fix (BIG): predict-server's `vault/performance.share_price` field returns garbage on recent points — clean fractions (1.125, 1.25, 1.5, 2.0) that don't match `vault_value/total_shares` (always ≈1.0000). It spiked both the APY series (apy7d swung to a bogus −4%) and the LP track-record sparkline (rows showing 2.000000). Fixed by recomputing share price ourselves as `vault_value/total_shares` (flow-invariant, matches our snapshot math) and dropping non-finite/≤0 points. After: apySeries smooth 1.00000→1.00223, apy7d **+15.1%** honest, track record clean. **Never trust the server's `share_price` — derive it.**
+- Gotcha: api/keeper run `tsx src/main.ts` with NO watch, so a long-running daemon serves whatever code existed at its start. The `updown-api` screen was ~14h stale and returned null `apy7d`/`totalHousePnlUsd` from pre-fix logic while the on-disk code was already correct — symptoms looked like a code bug but a restart fixed it. Restart the screen after touching api/chain source (free :8787 first — `screen -X quit` is async, the node child lingers).
+
 ## D6-D7 prep — Status trust layer + deploy-ready repo (2026-06-13)
 
 - [x] API `/status/summary`: best-effort aggregation over `QuoteAudit`, `VaultSnapshot`, `KeeperRedeem`, `AppUser`, predict-server `/status`, and live vault summary. Failed sources return in `degraded` instead of 500; payload includes lags, NAV diff, quote deviation rows, keeper totals/ledger, real cases, and anomalies.
 - [x] Web `/status`: compact judge-facing dashboard for NAV mirror, fair-vs-ask bars, pipeline lag, keeper ledger, real cases, degraded sources, and anomaly log. Bet/LP footers now link to Status; quote cards expose fair/ask/deviation hover detail.
 - [x] UI clarity pass: `/status` reframed from debug dashboard into judge evidence page with four plain-language verdict cards (price checked, pool matched, data fresh, payouts tracked); raw predict-server JSON moved behind Details. Bet now explicitly labels the current `BTC · 15m` single live DeepBook Predict testnet market instead of implying a missing market picker.
-- [x] Deployment repo prep: Prisma default provider switched to Postgres; sqlite fallback schema preserved as `schema.sqlite.prisma`; Node 22 Dockerfile added; `fly.api.toml` and `fly.worker.toml` added; web static export enabled; Walrus deploy script added.
-- [x] Submission materials: root README with pitch, architecture, engine notes, local/dev/deploy commands; `docs/SUBMISSION.md` with public deploy checklist, 90s demo script, judge wallet prep, and final acceptance pass.
+- [x] Deployment repo prep: Prisma default provider switched to Postgres; sqlite fallback schema preserved as `schema.sqlite.prisma`; Node 22 Dockerfile added; VPS/Vercel runbook captured; web static export enabled; Walrus deploy script added.
+- [x] Submission materials: root README with pitch, architecture, engine notes, and local dev commands; `docs/submission.md` with public deploy checklist, 90s demo script, judge wallet prep, and final acceptance pass.
 - [x] Verified: `pnpm -r typecheck`, `pnpm -r test`, backend build, web static build; local API smoke `/healthz`, `/market/current`, `/vault/summary`, `/status/summary`; Browser smoke `/`, `/lp`, `/status` desktop + mobile width, console zero errors. Mobile Status overflow from quote bars was fixed with compressed grid bars.
 - [ ] Live deployment, Walrus publish, fresh-Google e2e, and demo recording remain external-account/manual steps.
 
@@ -30,7 +75,7 @@
 - [x] Keeper signs as funny-euclase (0.199 SUI), deliberately ≠ api sponsor (updown-dev): both auto-select gas coins from their owner, same owner = equivocation races.
 - [x] e2e: `chain/src/scripts/keeper-e2e-mint.ts` hedge-minted UP+DOWN 5 dUSDC payout each @ $63,400 strike, oracle `0x837897b3…`, digest `AoBWR19u…` (costs 2.570639 + 2.529357, double-spread ≈ 0.10 ✓). Settlement 13:30Z @ $63,295.26 → DOWN won.
 - [x] **e2e outcome: hands-free payout PASS, via the raced path.** The event-driven competitor redeemed both sides before our first scan tick (settle→DB lag is the indexer's 60s slow loop — by design we lose that race). Exposed a ledger gap: closed-before-attempt winners were filtered out before the settled-oracle check, so no `raced` row was written. Fixed: winning positions already closed within a 2h arrival window now get a `raced` "arrival detected" row (quantity = actual payout). Ledger now shows `raced | DOWN | 5.000000 | redeemed by third party before our first attempt`; manager balance 47.527853 − 5.099996 + 5.000000 = **47.427857 ✓ exact**; `/user/:address/positions?fresh=1` shows both sides `redeemed`, zero human action.
-- Gotcha (BIG): **the "stray" `prisma/prisma/dev.db` from D1 was the real live db all along.** The generated Prisma client injects `DATABASE_URL` from the schema-side `.env` (packages/indexer/.env) into `process.env` as an *import side effect*, and the engine resolves the relative `file:` path against the schema dir — so every daemon has been writing `prisma/prisma/dev.db` since D1, while `prisma db push` (CLI) created table shells in `prisma/dev.db`. D1's note had the two files' roles reversed. Fixed for good: live data consolidated into `prisma/dev.db` (sqlite `.backup`), nested dir deleted, `DATABASE_URL` now an **absolute** path so the injection is harmless. Rule: any service reading this db must compute its connection string *before* importing `@prisma/client`, or use absolute paths only.
+- Gotcha (BIG): **the "stray" `prisma/prisma/dev.db` from D1 was the real live db all along.** The generated Prisma client injects `DATABASE_URL` from the schema-side `.env` (packages/indexer/.env) into `process.env` as an _import side effect_, and the engine resolves the relative `file:` path against the schema dir — so every daemon has been writing `prisma/prisma/dev.db` since D1, while `prisma db push` (CLI) created table shells in `prisma/dev.db`. D1's note had the two files' roles reversed. Fixed for good: live data consolidated into `prisma/dev.db` (sqlite `.backup`), nested dir deleted, `DATABASE_URL` now an **absolute** path so the injection is harmless. Rule: any service reading this db must compute its connection string _before_ importing `@prisma/client`, or use absolute paths only.
 - Gotcha: dev-up pidfiles held the nohup wrapper pid, so `down` orphaned the real npm→tsx→node tree (a pre-restart indexer survived and kept writing). `dev-up.sh down` now kills the full descendant tree and sweeps any leftover repo-cwd'd `tsx src/main.ts` orphans. (The D4-2b "queue a dev-up fix if it recurs" — it recurred.)
 - Gotcha: docs truncate addresses (`0xada10433…5734`) — never reconstruct one from a truncation; full addresses live in `chain/src/scripts/sponsor-smoke.ts` (user #1) and `chain/.env`. A fabricated middle cost an hour of "predict-server lost the row" misdiagnosis.
 
@@ -68,12 +113,12 @@
 - Health check: indexer + api daemons alive; /market/current fresh (up+down ask = 100.8%); web preview-verified, console clean.
 - Data accumulated: 3,822 oracles · 846 SVI · 588 spot · 150 quote-audit rows · 141 vault snapshots.
 - ⚠️ Insight: **64% of audit rows flag expensive (>150bps)** — static threshold too tight near expiry (spreads widen by design). D4: time-to-expiry-tiered thresholds in `assessQuote` (e.g. >10min:150 / 5-10min:300 / <5min:600bps), else the protection hint cries wolf.
-- Gaps found & queued (full list in docs/PLAN.md §三): UP/DOWN pairing across audit passes (passId fix), zkLogin gas source decision (Enoki sponsorship vs backend gas-owner), event-driven keeper, daemon persistence (ops/dev-up.sh added), vendor/ git-ignored + fetch script, PWA manifest + icons added.
+- Gaps found & queued (full list in docs/PLAN.md section three): UP/DOWN pairing across audit passes (passId fix), zkLogin gas source decision (Enoki sponsorship vs backend gas-owner), event-driven keeper, daemon persistence (ops/dev-up.sh added), vendor/ git-ignored + fetch script, PWA manifest + icons added.
 - Solidified this batch: **first commit `d2ca3d5`** (71 files; amended once to untrack a stray `prisma/prisma/dev.db` — Prisma CLI resolves sqlite paths relative to the schema dir while the runtime client resolves relative to cwd, producing two db files; `.gitignore` now blanket `*.db`), docs/PLAN.md refreshed to revised D4-D8, chain/.env.example, ops/dev-up.sh (up/down/status), ops/fetch-vendor.sh, PWA manifest + placeholder icons (manifest verified serving in preview).
 
 ## D3 (pulled into 06-12 evening) — web skeleton + api live
 
-- [x] `@updown/api` (Fastify :8787): `/market/current` (soonest oracle + paired UP/DOWN audited quotes + staleness flag), `/vault/summary`, `/audit/recent`, `/healthz`. Reads indexer sqlite (datasourceUrl override; postgres on fly).
+- [x] `@updown/api` (Fastify :8787): `/market/current` (soonest oracle + paired UP/DOWN audited quotes + staleness flag), `/vault/summary`, `/audit/recent`, `/healthz`. Reads indexer sqlite in local dev and Postgres in deployed shared runtime.
 - [x] `@updown/web` (Next 16 + Tailwind v4): Claude-style tokens (cream/ink/coral, serif wordmark, mono tabular nums, calm skeleton), Bet page with live BTC price, countdown ring, two bet cards showing the three sentences from REAL data, verified-dot, expensive-quote hint, stale→paused banner. **Preview-verified via screenshots, console clean.** dUSDC decimals=6 confirmed on-chain (CoinMetadata), config-flippable.
 - Fixed during preview verification: button default vertical centering (flex-col), "Pay 10" copy bug → "Pay {cost} → win back 10.00".
 - ⚠️ Known issue (minor): `/market/current` serves latest UP row + latest DOWN row which may come from different audit passes (forward moved between) → probabilities can sum ≠ 100% + deviation spikes near expiry. Fix D4: pair rows by audit pass id.
@@ -110,5 +155,5 @@
 - [x] indexer first sync (SQLite dev.db): **3,816 oracles (21 active), 6 SVI rows, 1 vault snapshot** (NAV ≈ $1.0147M, MTM $684.66). `npx tsx src/once.ts` is the repeatable verification.
 - [x] create_manager on-chain: digest `G1YRskHYLjG63xedaBemwQmkpAhhLz3kc2jG9sYDvhk1`, **PredictManager `0x9700c16e83ed6c0fe453d27cd135169b522918e9a789e92644842a31d7dd0bfa`** (saved to chain/.env).
 - [ ] codegen bindings from predict-testnet-4-16 (in progress — first runs hung, retrying with stdin redirect)
-- Deviations: ① no local Postgres on this machine → Prisma on **SQLite** for dev, provider flips to postgres at D7 fly.io deploy (schema uses portable String/BigInt types only). ② chain reads/writes now use Sui gRPC/GraphQL client APIs instead of JSON-RPC. ③ pnpm needs explicit `https_proxy=http://127.0.0.1:7890` env on this machine.
+- Deviations: ① no local Postgres on this machine -> Prisma on **SQLite** for dev, provider flips to Postgres in deployed shared runtime (schema uses portable String/BigInt types only). ② chain reads/writes now use Sui gRPC/GraphQL client APIs instead of JSON-RPC. ③ pnpm needs explicit `https_proxy=http://127.0.0.1:7890` env on this machine.
 - dUSDC form submitted (owner), awaiting TG confirmation. Recipient = **funny-euclase `0xcdd7110b136c2448b1ec803308a55c5dc404ccc4bef94b017bf1d0ed6c5c6731`** (same local keystore — can sign). Pre-funded 0.2 SUI gas (tx `Bigy4XoNPfvbRNLSe4E2w6fwCwufFZBV49kCUCpyeppw`); arrival watcher polling every 5min → on arrival sweep dUSDC to updown-dev.
