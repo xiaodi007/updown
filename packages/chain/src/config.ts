@@ -9,6 +9,10 @@ function env(name: string, fallback: string): string {
 export const chainConfig = {
   network: env("SUI_NETWORK", "testnet") as "testnet" | "mainnet" | "devnet",
   grpcUrl: env("SUI_GRPC_URL", "https://fullnode.testnet.sui.io:443"),
+  jsonRpcUrl: env(
+    "SUI_JSON_RPC_URL",
+    env("SUI_GRPC_URL", "https://fullnode.testnet.sui.io:443"),
+  ),
   graphqlUrl: env(
     "SUI_GRAPHQL_URL",
     "https://graphql.testnet.sui.io/graphql",

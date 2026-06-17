@@ -39,6 +39,342 @@ function boolValue(value: unknown): boolean {
   return value === true || String(value) === "true";
 }
 
+function addressValue(value: unknown): string | null {
+  return typeof value === "string" && /^0x[0-9a-f]{64}$/i.test(value)
+    ? value
+    : null;
+}
+
+function usdValue(value: unknown): number | null {
+  const base = baseUnitString(value);
+  return base === "0" && value === undefined ? null : Number(base) / 1e6;
+}
+
+export type ProtocolActivityKind =
+  | "bet"
+  | "redeem"
+  | "lp_supply"
+  | "lp_withdraw";
+
+export interface ProtocolActivityEvent {
+  kind: ProtocolActivityKind;
+  tMs: number;
+  digest: string;
+  wallet: string | null;
+  managerId: string | null;
+  oracleId: string | null;
+  expiryMs: number | null;
+  strikeUsd: number | null;
+  side: "UP" | "DOWN" | null;
+  costUsd: number | null;
+  payoutUsd: number | null;
+  amountUsd: number | null;
+  shares: number | null;
+}
+
+export interface ProtocolActivityStats {
+  bettorWallets24h: number;
+  betCount24h: number;
+  betCost24hUsd: number;
+  livePayoutUsd: number;
+  lpSuppliers24h: number;
+  lpNetInflow24hUsd: number;
+}
+
+export interface ProtocolActivitySummary {
+  generatedAt: string;
+  stats: ProtocolActivityStats;
+  events: ProtocolActivityEvent[];
+  degraded: Array<{ source: string; error: string }>;
+}
+
+export interface WalletLpEvent {
+  kind: "supply" | "withdraw";
+  tMs: number;
+  digest: string;
+  wallet: string;
+  amountUsd: number;
+  shares: number;
+}
+
+export function parseMintedActivity(
+  row: Record<string, unknown>,
+): ProtocolActivityEvent {
+  return {
+    kind: "bet",
+    tMs: numberValue(row.checkpoint_timestamp_ms ?? row.timestamp_ms),
+    digest: String(row.digest ?? ""),
+    wallet: addressValue(row.trader) ?? addressValue(row.sender),
+    managerId: addressValue(row.manager_id),
+    oracleId: addressValue(row.oracle_id),
+    expiryMs: numberValue(row.expiry) || null,
+    strikeUsd:
+      row.strike === undefined
+        ? null
+        : Math.round(numberValue(row.strike) / 1e9),
+    side: boolValue(row.is_up) ? "UP" : "DOWN",
+    costUsd: usdValue(row.cost),
+    payoutUsd: usdValue(row.quantity),
+    amountUsd: null,
+    shares: null,
+  };
+}
+
+export function parseRedeemedActivity(
+  row: Record<string, unknown>,
+): ProtocolActivityEvent {
+  return {
+    kind: "redeem",
+    tMs: numberValue(row.checkpoint_timestamp_ms ?? row.timestamp_ms),
+    digest: String(row.digest ?? ""),
+    wallet:
+      addressValue(row.owner) ??
+      addressValue(row.trader) ??
+      addressValue(row.sender),
+    managerId: addressValue(row.manager_id),
+    oracleId: addressValue(row.oracle_id),
+    expiryMs: numberValue(row.expiry) || null,
+    strikeUsd:
+      row.strike === undefined
+        ? null
+        : Math.round(numberValue(row.strike) / 1e9),
+    side: boolValue(row.is_up) ? "UP" : "DOWN",
+    costUsd: null,
+    payoutUsd: usdValue(row.payout ?? row.quantity),
+    amountUsd: null,
+    shares: null,
+  };
+}
+
+export function parseLpSupplyActivity(
+  row: Record<string, unknown>,
+): ProtocolActivityEvent {
+  return {
+    kind: "lp_supply",
+    tMs: numberValue(row.checkpoint_timestamp_ms ?? row.timestamp_ms),
+    digest: String(row.digest ?? ""),
+    wallet: addressValue(row.supplier) ?? addressValue(row.sender),
+    managerId: null,
+    oracleId: null,
+    expiryMs: null,
+    strikeUsd: null,
+    side: null,
+    costUsd: null,
+    payoutUsd: null,
+    amountUsd: usdValue(row.amount),
+    shares: usdValue(row.shares_minted),
+  };
+}
+
+export function parseLpWithdrawalActivity(
+  row: Record<string, unknown>,
+): ProtocolActivityEvent {
+  return {
+    kind: "lp_withdraw",
+    tMs: numberValue(row.checkpoint_timestamp_ms ?? row.timestamp_ms),
+    digest: String(row.digest ?? ""),
+    wallet: addressValue(row.withdrawer) ?? addressValue(row.sender),
+    managerId: null,
+    oracleId: null,
+    expiryMs: null,
+    strikeUsd: null,
+    side: null,
+    costUsd: null,
+    payoutUsd: null,
+    amountUsd: usdValue(row.amount),
+    shares: usdValue(row.shares_burned),
+  };
+}
+
+export function summarizeProtocolActivity(
+  events: ProtocolActivityEvent[],
+  now = Date.now(),
+): ProtocolActivityStats {
+  const since = now - 24 * 60 * 60 * 1000;
+  const recent = events.filter((event) => event.tMs >= since);
+  const bets24h = recent.filter((event) => event.kind === "bet");
+  const walletSet = new Set(
+    bets24h
+      .map((event) => event.wallet)
+      .filter((wallet): wallet is string => Boolean(wallet)),
+  );
+  const suppliers = new Set(
+    recent
+      .filter((event) => event.kind === "lp_supply")
+      .map((event) => event.wallet)
+      .filter((wallet): wallet is string => Boolean(wallet)),
+  );
+  const sum = (
+    rows: ProtocolActivityEvent[],
+    key: "costUsd" | "payoutUsd" | "amountUsd",
+  ) => rows.reduce((acc, event) => acc + (event[key] ?? 0), 0);
+  const lpSupplies = recent.filter((event) => event.kind === "lp_supply");
+  const lpWithdrawals = recent.filter((event) => event.kind === "lp_withdraw");
+
+  return {
+    bettorWallets24h: walletSet.size,
+    betCount24h: bets24h.length,
+    betCost24hUsd: sum(bets24h, "costUsd"),
+    livePayoutUsd: sum(
+      events.filter(
+        (event) =>
+          event.kind === "bet" &&
+          event.expiryMs !== null &&
+          event.expiryMs > now,
+      ),
+      "payoutUsd",
+    ),
+    lpSuppliers24h: suppliers.size,
+    lpNetInflow24hUsd:
+      sum(lpSupplies, "amountUsd") - sum(lpWithdrawals, "amountUsd"),
+  };
+}
+
+function predictFilter(
+  rows: Array<Record<string, unknown>>,
+  predictId?: string,
+) {
+  if (!predictId) return rows;
+  const wanted = predictId.toLowerCase();
+  return rows.filter(
+    (row) => String(row.predict_id ?? "").toLowerCase() === wanted,
+  );
+}
+
+async function activityRows(
+  path: string,
+  source: string,
+  degraded: Array<{ source: string; error: string }>,
+  server: string,
+  predictId?: string,
+): Promise<Array<Record<string, unknown>>> {
+  try {
+    const res = await fetch(`${server}${path}`, {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const rows = (await res.json()) as unknown;
+    return Array.isArray(rows)
+      ? predictFilter(rows as Array<Record<string, unknown>>, predictId)
+      : [];
+  } catch (err) {
+    degraded.push({ source, error: (err as Error).message });
+    return [];
+  }
+}
+
+export async function protocolActivitySummary(
+  opts: {
+    server?: string;
+    predictId?: string;
+    now?: number;
+    limit?: number;
+  } = {},
+): Promise<ProtocolActivitySummary> {
+  const server = opts.server ?? DEFAULT_SERVER;
+  const now = opts.now ?? Date.now();
+  const limit = opts.limit ?? 40;
+  const degraded: Array<{ source: string; error: string }> = [];
+
+  const [mints, redeems, supplies, withdrawals] = await Promise.all([
+    activityRows(
+      "/positions/minted",
+      "positions-minted",
+      degraded,
+      server,
+      opts.predictId,
+    ),
+    activityRows(
+      "/positions/redeemed",
+      "positions-redeemed",
+      degraded,
+      server,
+      opts.predictId,
+    ),
+    activityRows(
+      "/lp/supplies",
+      "lp-supplies",
+      degraded,
+      server,
+      opts.predictId,
+    ),
+    activityRows(
+      "/lp/withdrawals",
+      "lp-withdrawals",
+      degraded,
+      server,
+      opts.predictId,
+    ),
+  ]);
+
+  const events = [
+    ...mints.map(parseMintedActivity),
+    ...redeems.map(parseRedeemedActivity),
+    ...supplies.map(parseLpSupplyActivity),
+    ...withdrawals.map(parseLpWithdrawalActivity),
+  ]
+    .filter((event) => event.digest.length > 0 && event.tMs > 0)
+    .sort((a, b) => b.tMs - a.tMs);
+
+  return {
+    generatedAt: new Date(now).toISOString(),
+    stats: summarizeProtocolActivity(events, now),
+    events: events.slice(0, limit),
+    degraded,
+  };
+}
+
+/** LP supply/withdraw rows for one wallet, normalized newest-independent. */
+export async function walletLpEvents(
+  address: string,
+  opts: { server?: string; predictId?: string } = {},
+): Promise<WalletLpEvent[]> {
+  const server = opts.server ?? DEFAULT_SERVER;
+  const key = address.toLowerCase();
+  const degraded: Array<{ source: string; error: string }> = [];
+  const [supplies, withdrawals] = await Promise.all([
+    activityRows(
+      `/lp/supplies?supplier=${key}`,
+      "lp-supplies",
+      degraded,
+      server,
+      opts.predictId,
+    ),
+    activityRows(
+      `/lp/withdrawals?withdrawer=${key}`,
+      "lp-withdrawals",
+      degraded,
+      server,
+      opts.predictId,
+    ),
+  ]);
+  if (degraded.length > 0) {
+    throw new Error(degraded.map((d) => `${d.source}: ${d.error}`).join("; "));
+  }
+  const events = [
+    ...supplies.map(parseLpSupplyActivity),
+    ...withdrawals.map(parseLpWithdrawalActivity),
+  ];
+  return events
+    .filter((event) => event.wallet?.toLowerCase() === key)
+    .filter(
+      (event) =>
+        event.amountUsd !== null &&
+        event.shares !== null &&
+        event.tMs > 0 &&
+        event.digest.length > 0,
+    )
+    .map((event) => ({
+      kind: event.kind === "lp_supply" ? ("supply" as const) : ("withdraw" as const),
+      tMs: event.tMs,
+      digest: event.digest,
+      wallet: event.wallet!,
+      amountUsd: event.amountUsd!,
+      shares: event.shares!,
+    }))
+    .sort((a, b) => a.tMs - b.tMs);
+}
+
 /** All PredictManagers created by `address` (owner/sender match, newest first). */
 export async function findManagerIds(
   address: string,

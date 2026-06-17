@@ -5,15 +5,25 @@ import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
 import { decodeSuiPrivateKey } from "@mysten/sui/cryptography";
 import { chainConfig } from "./config.js";
 
-/** Load signer from env (SUI_PRIVATE_KEY) or the local sui CLI keystore by address. */
-export function loadKeypair(): Ed25519Keypair {
-  if (chainConfig.privateKey) {
-    const { secretKey } = decodeSuiPrivateKey(chainConfig.privateKey);
+export interface LoadKeypairOptions {
+  privateKey?: string;
+  keystoreAddress?: string;
+  label?: string;
+}
+
+/** Load signer from env private key or the local sui CLI keystore by address. */
+export function loadKeypair(opts: LoadKeypairOptions = {}): Ed25519Keypair {
+  const privateKey = opts.privateKey ?? chainConfig.privateKey;
+  const keystoreAddress = opts.keystoreAddress ?? chainConfig.keystoreAddress;
+  const label = opts.label ?? "signer";
+
+  if (privateKey) {
+    const { secretKey } = decodeSuiPrivateKey(privateKey);
     return Ed25519Keypair.fromSecretKey(secretKey);
   }
-  const wanted = chainConfig.keystoreAddress?.toLowerCase();
+  const wanted = keystoreAddress?.toLowerCase();
   if (!wanted) {
-    throw new Error("Set SUI_PRIVATE_KEY or SUI_KEYSTORE_ADDRESS in env");
+    throw new Error(`Set private key or keystore address env for ${label}`);
   }
   const keystorePath = join(homedir(), ".sui", "sui_config", "sui.keystore");
   const entries = JSON.parse(readFileSync(keystorePath, "utf8")) as string[];
