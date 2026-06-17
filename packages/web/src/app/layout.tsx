@@ -19,9 +19,9 @@ const sourceSerif = Source_Serif_4({
 });
 
 export const metadata: Metadata = {
-  title: "UpDown — one-tap BTC up/down on Sui",
+  title: "UpDown — one-tap prediction markets on Sui",
   description:
-    "Bet up or down on BTC in one tap. Every price independently re-priced from on-chain data. Built on DeepBook Predict.",
+    "Bet live DeepBook Predict markets in one tap. Every price is independently re-priced from on-chain data.",
 };
 
 export default function RootLayout({

@@ -90,6 +90,9 @@ export async function sponsorSignSubmit({
     if (!ok) throw new Error("transaction cancelled");
   }
 
+  // Owned input objects must be resolved against the user's address even though
+  // the backend later rebuilds the full sponsored transaction from the kind.
+  kind.setSender(sender);
   const txKindB64 = toBase64(
     await kind.build({
       client: client as never,

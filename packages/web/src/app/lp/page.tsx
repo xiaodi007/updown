@@ -2,8 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useCurrentAccount, useSignTransaction, useSuiClient } from "@mysten/dapp-kit";
-import { AccountCorner } from "../account-corner";
+import {
+  useCurrentAccount,
+  useSignTransaction,
+  useSuiClient,
+} from "@mysten/dapp-kit";
+import { ActivityPanel } from "../activity-panel";
+import { AppNav } from "../app-nav";
 import { plpBalance, supplyLp, withdrawLp, PLP_DECIMALS } from "@/lib/lp";
 import { SUI_NETWORK, suivisionTxUrl } from "@/lib/chain";
 import type { ChainReader } from "@/lib/sponsor";
@@ -34,6 +39,11 @@ interface FlowPoint {
   sharePrice: number;
   vaultValueUsd: number;
 }
+interface ApyPoint {
+  tMs: number;
+  sharePrice: number;
+  apy: number | null;
+}
 interface VaultSummary {
   fetchedAt: string;
   vaultValueUsd: number | null;
@@ -45,14 +55,57 @@ interface VaultSummary {
   worstCasePayoutPct: number | null;
   risk: Risk | null;
   flows: FlowPoint[];
+  apySeries: ApyPoint[];
+  apy7d: number | null;
+  netDepositsUsd: number | null;
+  totalSuppliedUsd: number | null;
+  totalWithdrawnUsd: number | null;
+  totalHousePnlUsd: number | null;
 }
 
 const fmt$ = (n: number | null | undefined, dp = 0) =>
   n === null || n === undefined
     ? "—"
-    : n.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
+    : n.toLocaleString("en-US", {
+        minimumFractionDigits: dp,
+        maximumFractionDigits: dp,
+      });
+const fmtPct = (n: number | null | undefined, dp = 1) =>
+  n === null || n === undefined ? "—" : `${n.toFixed(dp)}%`;
+const signed$ = (n: number | null | undefined, dp = 2) =>
+  n === null || n === undefined
+    ? "—"
+    : `${n >= 0 ? "+" : "-"}$${fmt$(Math.abs(n), dp)}`;
+const dateLabel = (tMs: number) =>
+  new Date(tMs).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+  });
 
-function NumberCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function AxisLabels({ times }: { times: number[] }) {
+  if (times.length < 2) return null;
+  const middle = times[Math.floor(times.length / 2)]!;
+  return (
+    <div
+      className="num mt-1 grid grid-cols-3 text-[10px]"
+      style={{ color: "var(--ink-2)" }}
+    >
+      <span>{dateLabel(times[0]!)}</span>
+      <span className="text-center">{dateLabel(middle)}</span>
+      <span className="text-right">{dateLabel(times[times.length - 1]!)}</span>
+    </div>
+  );
+}
+
+function NumberCard({
+  label,
+  value,
+  sub,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+}) {
   return (
     <div
       className="flex flex-col gap-1 rounded-[var(--radius-card)] border p-4"
@@ -84,9 +137,132 @@ function Sparkline({ flows }: { flows: FlowPoint[] }) {
     )
     .join(" ");
   return (
-    <svg viewBox="0 0 100 24" className="h-6 w-full" preserveAspectRatio="none" aria-hidden>
-      <polyline points={pts} fill="none" stroke="var(--accent)" strokeWidth="1.5" />
-    </svg>
+    <div>
+      <svg
+        viewBox="0 0 100 24"
+        className="h-6 w-full"
+        preserveAspectRatio="none"
+        aria-hidden
+      >
+        <polyline
+          points={pts}
+          fill="none"
+          stroke="var(--accent)"
+          strokeWidth="1.5"
+        />
+      </svg>
+      <AxisLabels times={flows.map((p) => p.tMs)} />
+    </div>
+  );
+}
+
+function ApySparkline({ points }: { points: ApyPoint[] }) {
+  const valid = points.filter((p) => Number.isFinite(p.apy ?? NaN));
+  if (valid.length < 2) return <div className="skeleton h-20" aria-hidden />;
+  const ys = valid.map((p) => p.apy!);
+  const min = Math.min(...ys);
+  const max = Math.max(...ys);
+  const span = max - min || 1;
+  const pts = valid
+    .map(
+      (p, i) =>
+        `${((i / Math.max(1, valid.length - 1)) * 100).toFixed(2)},${(40 - (((p.apy ?? 0) - min) / span) * 34).toFixed(2)}`,
+    )
+    .join(" ");
+  const zeroY =
+    min < 0 && max > 0 ? 40 - ((0 - min) / span) * 34 : null;
+  return (
+    <div>
+      <svg
+        viewBox="0 0 100 44"
+        className="h-24 w-full"
+        preserveAspectRatio="none"
+        aria-hidden
+      >
+        {zeroY !== null && (
+          <line
+            x1="0"
+            y1={zeroY}
+            x2="100"
+            y2={zeroY}
+            stroke="var(--border)"
+            strokeWidth="1"
+          />
+        )}
+        <polyline
+          points={pts}
+          fill="none"
+          stroke="var(--accent)"
+          strokeWidth="1.8"
+        />
+      </svg>
+      <AxisLabels times={valid.map((p) => p.tMs)} />
+    </div>
+  );
+}
+
+function ApyCard({ summary }: { summary: VaultSummary }) {
+  const latest = summary.apySeries
+    .slice()
+    .reverse()
+    .find((p) => p.apy !== null);
+  return (
+    <section
+      className="flex flex-col gap-4 rounded-[var(--radius-card)] border p-5"
+      style={{ background: "var(--surface)", borderColor: "var(--border)" }}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-medium">APY from PLP shares</h2>
+          <p className="mt-1 text-xs" style={{ color: "var(--ink-2)" }}>
+            Rolling 7d annualized return from share price, so deposits and
+            withdrawals do not distort it.
+          </p>
+        </div>
+        <span
+          className="num text-2xl leading-tight"
+          style={{
+            color:
+              (summary.apy7d ?? 0) >= 0 ? "var(--win)" : "var(--loss)",
+          }}
+        >
+          {fmtPct(summary.apy7d)}
+        </span>
+      </div>
+      <ApySparkline points={summary.apySeries} />
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="border-t pt-3" style={{ borderColor: "var(--border)" }}>
+          <p className="text-xs" style={{ color: "var(--ink-2)" }}>
+            House earned
+          </p>
+          <p className="num mt-1 text-sm">
+            {signed$(summary.totalHousePnlUsd, 2)}
+          </p>
+          <p className="mt-1 text-xs" style={{ color: "var(--ink-2)" }}>
+            value - net deposits
+          </p>
+        </div>
+        <div className="border-t pt-3" style={{ borderColor: "var(--border)" }}>
+          <p className="text-xs" style={{ color: "var(--ink-2)" }}>
+            Net deposits
+          </p>
+          <p className="num mt-1 text-sm">
+            ${fmt$(summary.netDepositsUsd, 2)}
+          </p>
+        </div>
+        <div className="border-t pt-3" style={{ borderColor: "var(--border)" }}>
+          <p className="text-xs" style={{ color: "var(--ink-2)" }}>
+            Last APY point
+          </p>
+          <p className="num mt-1 text-sm">{latest ? fmtPct(latest.apy) : "—"}</p>
+          {latest && (
+            <p className="mt-1 text-xs" style={{ color: "var(--ink-2)" }}>
+              {new Date(latest.tMs).toLocaleTimeString("en-US")}
+            </p>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -109,7 +285,10 @@ function FlowsCard({ flows }: { flows: FlowPoint[] }) {
           const prev = recent[i + 1];
           const delta = prev ? p.vaultValueUsd - prev.vaultValueUsd : null;
           return (
-            <div key={p.tMs} className="flex items-center justify-between text-xs">
+            <div
+              key={p.tMs}
+              className="flex items-center justify-between text-xs"
+            >
               <span style={{ color: "var(--ink-2)" }}>
                 {new Date(p.tMs).toLocaleString("en-US", {
                   month: "short",
@@ -124,10 +303,16 @@ function FlowsCard({ flows }: { flows: FlowPoint[] }) {
                 className="num"
                 style={{
                   color:
-                    delta === null ? "var(--ink-2)" : delta >= 0 ? "var(--win)" : "var(--loss)",
+                    delta === null
+                      ? "var(--ink-2)"
+                      : delta >= 0
+                        ? "var(--win)"
+                        : "var(--loss)",
                 }}
               >
-                {delta === null ? "·" : `${delta >= 0 ? "+" : ""}${fmt$(delta, 0)}`}
+                {delta === null
+                  ? "·"
+                  : `${delta >= 0 ? "+" : ""}${fmt$(delta, 0)}`}
               </span>
             </div>
           );
@@ -157,7 +342,9 @@ function LpPanel({
 
   const reader = client as unknown as ChainReader;
   const sharePrice =
-    summary.plpSupply && summary.vaultValueUsd ? summary.vaultValueUsd / summary.plpSupply : 1;
+    summary.plpSupply && summary.vaultValueUsd
+      ? summary.vaultValueUsd / summary.plpSupply
+      : 1;
 
   const refreshShares = useCallback(() => {
     if (!account) {
@@ -181,7 +368,8 @@ function LpPanel({
   const sharesNum = Number(shares) / 10 ** PLP_DECIMALS;
   const positionUsd = sharesNum * sharePrice;
   const amountNum = Number(amount) || 0;
-  const valid = amountNum > 0 && (mode === "supply" || amountNum <= sharesNum + 1e-9);
+  const valid =
+    amountNum > 0 && (mode === "supply" || amountNum <= sharesNum + 1e-9);
 
   const submit = async () => {
     if (stage !== null || !valid) return;
@@ -235,7 +423,9 @@ function LpPanel({
       <div className="flex items-baseline justify-between">
         <span className="font-medium">Your seat at the house</span>
         <span className="num text-xs" style={{ color: "var(--ink-2)" }}>
-          {sharesNum > 0 ? `${sharesNum.toFixed(2)} shares ≈ $${fmt$(positionUsd, 2)}` : "no shares yet"}
+          {sharesNum > 0
+            ? `${sharesNum.toFixed(2)} shares ≈ $${fmt$(positionUsd, 2)}`
+            : "no shares yet"}
         </span>
       </div>
 
@@ -313,7 +503,10 @@ function LpPanel({
         className="rounded-[var(--radius-btn)] px-4 py-3 text-sm font-medium disabled:opacity-60"
         style={{ background: "var(--accent)", color: "#fff" }}
       >
-        {stage ?? (mode === "supply" ? `Supply ${amountNum || 0} dUSDC` : `Withdraw ${amountNum || 0} shares`)}
+        {stage ??
+          (mode === "supply"
+            ? `Supply ${amountNum || 0} dUSDC`
+            : `Withdraw ${amountNum || 0} shares`)}
       </button>
     </section>
   );
@@ -343,50 +536,72 @@ export default function LpPage() {
   const risk = s?.risk ?? null;
   const stress = risk?.stress ?? null;
   const lossPct =
-    risk?.lossProb !== undefined ? `${(risk.lossProb * 100).toFixed(risk.lossProb < 0.005 ? 1 : 0)}%` : "—";
+    risk?.lossProb !== undefined
+      ? `${(risk.lossProb * 100).toFixed(risk.lossProb < 0.005 ? 1 : 0)}%`
+      : "—";
 
   return (
-    <main className="mx-auto flex w-full max-w-md flex-1 flex-col gap-6 px-5 py-8">
-      <header className="flex items-center justify-between">
-        <div className="flex items-baseline gap-3">
-          <Link href="/" className="text-sm" style={{ color: "var(--ink-2)" }}>
-            ← Bet
-          </Link>
-          <h1 className="font-[family-name:var(--font-serif)] text-2xl font-medium">
-            Be the House
-          </h1>
-        </div>
-        <AccountCorner />
-      </header>
+    <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-5 py-8">
+      <AppNav />
 
-      <p className="text-sm" style={{ color: "var(--ink-2)" }}>
-        The vault is the counterparty to every bet — supply dUSDC, own a share of the
-        house&apos;s spread income and its risk.
-      </p>
+      <section>
+        <p
+          className="text-xs font-medium uppercase tracking-normal"
+          style={{ color: "var(--ink-2)" }}
+        >
+          Be the House
+        </p>
+        <h1 className="mt-2 font-[family-name:var(--font-serif)] text-3xl font-medium leading-tight">
+          House Pool
+        </h1>
+        <p
+          className="mt-2 max-w-2xl text-sm leading-5"
+          style={{ color: "var(--ink-2)" }}
+        >
+          The vault is the counterparty to every bet. Supply dUSDC, own a share
+          of the house&apos;s spread income, and carry the payout risk honestly.
+        </p>
+      </section>
 
       {err && (
         <div
           className="rounded-[var(--radius-card)] border px-4 py-3 text-sm"
-          style={{ background: "var(--surface)", borderColor: "var(--border)", color: "var(--ink-2)" }}
+          style={{
+            background: "var(--surface)",
+            borderColor: "var(--border)",
+            color: "var(--ink-2)",
+          }}
         >
           Data feed unreachable — numbers paused.
         </div>
       )}
 
       {!s ? (
-        <div className="grid grid-cols-2 gap-3">
-          {[0, 1, 2, 3].map((i) => (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
             <div key={i} className="skeleton h-24" aria-hidden />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           <NumberCard label="Pool value" value={`$${fmt$(s.vaultValueUsd)}`} />
+          <NumberCard
+            label="7d APY"
+            value={fmtPct(s.apy7d)}
+            sub="from PLP share price"
+          />
+          <NumberCard
+            label="House earned"
+            value={signed$(s.totalHousePnlUsd, 2)}
+            sub="value minus net deposits"
+          />
           <NumberCard
             label="Open bets could win"
             value={`$${fmt$(s.totalMaxPayoutUsd)}`}
             sub={
-              s.worstCasePayoutPct !== null ? `${s.worstCasePayoutPct}% of the pool` : undefined
+              s.worstCasePayoutPct !== null
+                ? `${s.worstCasePayoutPct}% of the pool`
+                : undefined
             }
           />
           <NumberCard
@@ -406,23 +621,55 @@ export default function LpPage() {
         </div>
       )}
 
-      {stress && (
-        <p className="text-xs leading-5" style={{ color: "var(--ink-2)" }}>
-          Stress test: a ±{stress.nSigma}σ price shock (±{(stress.shockPct * 100).toFixed(1)}%)
-          with the whole book against the house costs{" "}
-          <span className="num">${fmt$(stress.worstCaseExtraLossUsd)}</span> — the pool still
-          holds <span className="num">${fmt$(stress.vaultValueAfterWorstUsd)}</span> (
-          <span className="num">{fmt$(stress.coverageRatio, 0)}×</span> covered).
-        </p>
-      )}
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="flex min-w-0 flex-col gap-6">
+          {s && <ApyCard summary={s} />}
 
-      {s && <LpPanel summary={s} onSettled={() => void refresh()} />}
+          {s && <LpPanel summary={s} onSettled={() => void refresh()} />}
 
-      {s && s.flows.length > 0 && <FlowsCard flows={s.flows} />}
+          {stress && (
+            <section
+              className="rounded-[var(--radius-card)] border p-5"
+              style={{
+                background: "var(--surface)",
+                borderColor: "var(--border)",
+              }}
+            >
+              <h2 className="text-sm font-medium">Stress coverage</h2>
+              <p
+                className="mt-2 text-xs leading-5"
+                style={{ color: "var(--ink-2)" }}
+              >
+                A ±{stress.nSigma}σ price shock (±
+                {(stress.shockPct * 100).toFixed(1)}%) with the whole book
+                against the house costs{" "}
+                <span className="num">
+                  ${fmt$(stress.worstCaseExtraLossUsd)}
+                </span>
+                . The pool still holds{" "}
+                <span className="num">
+                  ${fmt$(stress.vaultValueAfterWorstUsd)}
+                </span>{" "}
+                (<span className="num">{fmt$(stress.coverageRatio, 0)}x</span>{" "}
+                covered).
+              </p>
+            </section>
+          )}
 
-      <footer className="mt-auto flex flex-col gap-2 pt-8 text-center text-xs" style={{ color: "var(--ink-2)" }}>
+          {s && s.flows.length > 0 && <FlowsCard flows={s.flows} />}
+        </div>
+
+        <aside className="flex min-w-0 flex-col gap-6">
+          <ActivityPanel title="Pool-side protocol activity" />
+        </aside>
+      </div>
+
+      <footer
+        className="mt-auto flex flex-col gap-2 pt-8 text-center text-xs"
+        style={{ color: "var(--ink-2)" }}
+      >
         <Link href="/status" className="underline">
-          Status — live pricing, vault, and keeper evidence →
+          Evidence Console — live pricing, vault, and keeper proof →
         </Link>
         Every number independently re-priced from on-chain data
       </footer>

@@ -4,10 +4,10 @@ export const dynamic = "force-static";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "UpDown — one-tap BTC up/down on Sui",
+    name: "UpDown — one-tap prediction markets on Sui",
     short_name: "UpDown",
     description:
-      "Bet up or down on BTC in one tap. Every number independently re-priced from on-chain data.",
+      "Bet live DeepBook Predict markets in one tap. Every number is independently re-priced from on-chain data.",
     start_url: "/",
     display: "standalone",
     background_color: "#FAF9F5",

@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
-import { AccountCorner } from "../account-corner";
+import { AppNav } from "../app-nav";
 import { suiscanObjectUrl, suivisionTxUrl } from "@/lib/chain";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
@@ -101,6 +100,10 @@ const fmtPctFromBps = (bps: number | null | undefined) =>
   bps === null || bps === undefined
     ? "-"
     : `${(Math.abs(bps) / 100).toFixed(2)}%`;
+const fmtSignedPct = (n: number | null | undefined, dp = 2) =>
+  n === null || n === undefined
+    ? "-"
+    : `${n >= 0 ? "+" : "-"}${Math.abs(n).toFixed(dp)}%`;
 const shortId = (id: string | null | undefined) =>
   id ? `${id.slice(0, 6)}...${id.slice(-4)}` : "-";
 
@@ -185,12 +188,14 @@ function EvidenceCard({
   verdict,
   sentence,
   support,
+  proofs = [],
   tone = "neutral",
 }: {
   question: string;
   verdict: string;
   sentence: string;
   support: string;
+  proofs?: Array<{ label: string; value: string; source: string }>;
   tone?: "neutral" | "good" | "bad";
 }) {
   const color =
@@ -219,6 +224,29 @@ function EvidenceCard({
       <p className="num text-xs" style={{ color: "var(--ink-2)" }}>
         {support}
       </p>
+      {proofs.length > 0 && (
+        <div
+          className="grid gap-2 border-t pt-3"
+          style={{ borderColor: "var(--border)" }}
+        >
+          {proofs.map((proof) => (
+            <div key={proof.label} className="grid gap-1">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[11px]" style={{ color: "var(--ink-2)" }}>
+                  {proof.label}
+                </span>
+                <span className="num text-xs text-right">{proof.value}</span>
+              </div>
+              <p
+                className="truncate text-[10px]"
+                style={{ color: "var(--ink-2)" }}
+              >
+                {proof.source}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -392,12 +420,20 @@ export default function StatusPage() {
 
   const latestVault = summary?.vaultSeries.at(-1);
   const newestQuote = summary?.quoteDeviation.rows.at(-1);
+  const quoteRows = summary?.quoteDeviation.rows ?? [];
+  const latestUp = [...quoteRows].reverse().find((r) => r.side === "UP") ?? null;
+  const latestDown =
+    [...quoteRows].reverse().find((r) => r.side === "DOWN") ?? null;
   const server = predictStatus(summary?.lags.predictServer);
   const quoteFresh = (summary?.lags.quoteAuditMs ?? Infinity) < 90_000;
   const vaultFresh = (summary?.lags.vaultSnapshotMs ?? Infinity) < 120_000;
   const poolMatches = Math.abs(summary?.vaultCheck.diffPct ?? Infinity) <= 0.05;
   const payoutCount =
     (summary?.keeperTotals.redeemed ?? 0) + (summary?.keeperTotals.raced ?? 0);
+  const latestPayoutProof =
+    summary?.keeperLedger.find((r) => r.proofDigest || r.digest) ?? null;
+  const latestProofDigest =
+    latestPayoutProof?.proofDigest ?? latestPayoutProof?.digest ?? null;
   const latestDeviation = newestQuote?.deviationBps ?? null;
   const latestDeviationSide =
     newestQuote && latestDeviation !== null
@@ -405,6 +441,25 @@ export default function StatusPage() {
           latestDeviation >= 0 ? "above" : "below"
         } fair`
       : "waiting for quote checks";
+  const latestQuoteDiffPct = newestQuote
+    ? (newestQuote.ask - newestQuote.fair) * 100
+    : null;
+  const quoteCalc = newestQuote
+    ? `${(newestQuote.ask * 100).toFixed(1)}% - ${(newestQuote.fair * 100).toFixed(1)}% = ${fmtSignedPct(latestQuoteDiffPct, 1)}`
+    : "-";
+  const poolCalc =
+    summary?.vaultCheck.serverVaultValueUsd !== null &&
+    summary?.vaultCheck.serverVaultValueUsd !== undefined &&
+    summary?.vaultCheck.localVaultValueUsd !== null &&
+    summary?.vaultCheck.localVaultValueUsd !== undefined
+      ? `$${fmt$(summary.vaultCheck.serverVaultValueUsd, 2)} - $${fmt$(summary.vaultCheck.localVaultValueUsd, 2)} = ${summary.vaultCheck.diffUsd !== null && summary.vaultCheck.diffUsd !== undefined ? `${summary.vaultCheck.diffUsd >= 0 ? "+" : "-"}$${fmt$(Math.abs(summary.vaultCheck.diffUsd), 2)}` : "-"}`
+      : "-";
+  const freshnessCalc = summary
+    ? `${fmtAge(summary.lags.quoteAuditMs)} < 90s / ${fmtAge(summary.lags.vaultSnapshotMs)} < 120s`
+    : "-";
+  const payoutCalc = summary
+    ? `${summary.keeperTotals.redeemed ?? 0} + ${summary.keeperTotals.raced ?? 0} = ${payoutCount}`
+    : "-";
   const healthy =
     summary &&
     summary.degraded.length === 0 &&
@@ -413,37 +468,28 @@ export default function StatusPage() {
 
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-5 py-8">
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-baseline gap-3">
-          <Link href="/" className="text-sm" style={{ color: "var(--ink-2)" }}>
-            Bet
-          </Link>
-          <Link
-            href="/lp"
-            className="text-sm"
-            style={{ color: "var(--ink-2)" }}
-          >
-            LP
-          </Link>
-          <h1 className="font-[family-name:var(--font-serif)] text-2xl font-medium">
-            Status
-          </h1>
-        </div>
-        <AccountCorner />
-      </header>
+      <AppNav />
 
       <section
-        className="rounded-[var(--radius-card)] border p-5"
-        style={{ background: "var(--surface)", borderColor: "var(--border)" }}
+        className="border-b pb-5"
+        style={{ borderColor: "var(--border)" }}
       >
-        <p className="font-[family-name:var(--font-serif)] text-2xl font-medium leading-tight">
-          UpDown is live: pricing checked, pool mirrored, payouts tracked.
+        <p
+          className="text-xs font-medium uppercase tracking-normal"
+          style={{ color: "var(--ink-2)" }}
+        >
+          Evidence Console
         </p>
+        <h1 className="mt-2 font-[family-name:var(--font-serif)] text-3xl font-medium leading-tight">
+          UpDown is live: pricing checked, pool mirrored, payouts tracked.
+        </h1>
         <p
           className="mt-2 max-w-2xl text-sm leading-5"
           style={{ color: "var(--ink-2)" }}
         >
-          This page is the evidence layer behind the simple Bet and LP screens.
+          The simple Bet and House screens stay calm because this page carries
+          the raw proof: quote checks, vault mirror, freshness, and payout
+          evidence.
         </p>
       </section>
 
@@ -493,6 +539,15 @@ export default function StatusPage() {
               verdict={newestQuote ? "Yes" : "Waiting"}
               sentence="Our engine re-prices every UP/DOWN quote before it reaches the button."
               support={`Latest check: ${latestDeviationSide}`}
+              proofs={[
+                {
+                  label: "Ask - fair",
+                  value: quoteCalc,
+                  source: newestQuote
+                    ? `${shortId(newestQuote.oracleId)} quote audit`
+                    : "waiting for quote audit",
+                },
+              ]}
               tone={newestQuote ? "good" : "neutral"}
             />
             <EvidenceCard
@@ -500,6 +555,13 @@ export default function StatusPage() {
               verdict={poolMatches ? "Matched" : "Check diff"}
               sentence="The local mirror and live DeepBook vault value are compared side by side."
               support={`Difference: $${fmt$(summary.vaultCheck.diffUsd, 2)}`}
+              proofs={[
+                {
+                  label: "Protocol - app mirror",
+                  value: poolCalc,
+                  source: "DeepBook vault read / local vault snapshot",
+                },
+              ]}
               tone={poolMatches ? "good" : "bad"}
             />
             <EvidenceCard
@@ -507,6 +569,19 @@ export default function StatusPage() {
               verdict={healthy ? "Fresh" : "Paused if stale"}
               sentence="When pricing data falls behind, the Bet buttons quietly disable."
               support={`quote ${fmtAge(summary.lags.quoteAuditMs)} / vault ${fmtAge(summary.lags.vaultSnapshotMs)} / ${server.lagText}`}
+              proofs={[
+                {
+                  label: "Freshness gate",
+                  value: freshnessCalc,
+                  source: "quote audit age / vault snapshot age",
+                },
+                {
+                  label: "Predict server",
+                  value:
+                    server.lagSeconds === null ? server.status : `${server.lagSeconds}s`,
+                  source: "DeepBook Predict status endpoint",
+                },
+              ]}
               tone={healthy ? "good" : "bad"}
             />
             <EvidenceCard
@@ -514,6 +589,20 @@ export default function StatusPage() {
               verdict={payoutCount > 0 ? "Tracked" : "Ready"}
               sentence="Winnings land in the user's manager balance; external keeper wins are labeled as paid."
               support={`${payoutCount} paid outcome(s), ${summary.appUsers} watched user(s)`}
+              proofs={[
+                {
+                  label: "Keeper proof count",
+                  value: payoutCalc,
+                  source: "UpDown keeper ledger + external redeemed events",
+                },
+                {
+                  label: "Latest proof",
+                  value: shortId(latestProofDigest),
+                  source: latestPayoutProof
+                    ? `${latestPayoutProof.proofSource ?? "keeper"} tx digest`
+                    : "no proof digest yet",
+                },
+              ]}
               tone={payoutCount > 0 ? "good" : "neutral"}
             />
           </div>
@@ -548,6 +637,41 @@ export default function StatusPage() {
                   title={latestDeviationSide}
                 />
               </div>
+              {(latestUp || latestDown) && (
+                <div
+                  className="flex flex-col gap-1 border-t pt-3"
+                  style={{ borderColor: "var(--border)" }}
+                >
+                  <div
+                    className="flex items-center justify-between text-xs"
+                    style={{ color: "var(--ink-2)" }}
+                  >
+                    <span>Latest pair</span>
+                    <span>our fair vs on-chain ask</span>
+                  </div>
+                  {[latestUp, latestDown]
+                    .filter((r): r is QuotePoint => r !== null)
+                    .map((r) => (
+                      <div
+                        key={r.side}
+                        className="flex items-center justify-between text-sm"
+                      >
+                        <span
+                          style={{
+                            color:
+                              r.side === "UP" ? "var(--win)" : "var(--loss)",
+                          }}
+                        >
+                          {r.side}
+                        </span>
+                        <span className="num" style={{ color: "var(--ink-2)" }}>
+                          our {(r.fair * 100).toFixed(1)}% → on-chain{" "}
+                          {(r.ask * 100).toFixed(1)}%
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              )}
               <DeviationBars rows={summary.quoteDeviation.rows} />
               <details
                 className="border-t pt-3 text-xs"
