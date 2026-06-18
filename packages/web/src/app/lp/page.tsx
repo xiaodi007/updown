@@ -9,6 +9,7 @@ import {
 } from "@mysten/dapp-kit";
 import { ActivityPanel } from "../activity-panel";
 import { AppNav } from "../app-nav";
+import { HoverLineChart, type HoverLinePoint } from "../hover-charts";
 import { plpBalance, supplyLp, withdrawLp, PLP_DECIMALS } from "@/lib/lp";
 import { SUI_NETWORK, suivisionTxUrl } from "@/lib/chain";
 import type { ChainReader } from "@/lib/sponsor";
@@ -76,26 +77,6 @@ const signed$ = (n: number | null | undefined, dp = 2) =>
   n === null || n === undefined
     ? "—"
     : `${n >= 0 ? "+" : "-"}$${fmt$(Math.abs(n), dp)}`;
-const dateLabel = (tMs: number) =>
-  new Date(tMs).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-  });
-
-function AxisLabels({ times }: { times: number[] }) {
-  if (times.length < 2) return null;
-  const middle = times[Math.floor(times.length / 2)]!;
-  return (
-    <div
-      className="num mt-1 grid grid-cols-3 text-[10px]"
-      style={{ color: "var(--ink-2)" }}
-    >
-      <span>{dateLabel(times[0]!)}</span>
-      <span className="text-center">{dateLabel(middle)}</span>
-      <span className="text-right">{dateLabel(times[times.length - 1]!)}</span>
-    </div>
-  );
-}
 
 function NumberCard({
   label,
@@ -124,88 +105,24 @@ function NumberCard({
   );
 }
 
-function Sparkline({ flows }: { flows: FlowPoint[] }) {
-  if (flows.length < 2) return null;
-  const ys = flows.map((p) => p.sharePrice);
-  const min = Math.min(...ys);
-  const max = Math.max(...ys);
-  const span = max - min || 1;
-  const pts = flows
-    .map(
-      (p, i) =>
-        `${((i / (flows.length - 1)) * 100).toFixed(2)},${(22 - ((p.sharePrice - min) / span) * 20).toFixed(2)}`,
-    )
-    .join(" ");
-  return (
-    <div>
-      <svg
-        viewBox="0 0 100 24"
-        className="h-6 w-full"
-        preserveAspectRatio="none"
-        aria-hidden
-      >
-        <polyline
-          points={pts}
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth="1.5"
-        />
-      </svg>
-      <AxisLabels times={flows.map((p) => p.tMs)} />
-    </div>
-  );
-}
-
-function ApySparkline({ points }: { points: ApyPoint[] }) {
-  const valid = points.filter((p) => Number.isFinite(p.apy ?? NaN));
-  if (valid.length < 2) return <div className="skeleton h-20" aria-hidden />;
-  const ys = valid.map((p) => p.apy!);
-  const min = Math.min(...ys);
-  const max = Math.max(...ys);
-  const span = max - min || 1;
-  const pts = valid
-    .map(
-      (p, i) =>
-        `${((i / Math.max(1, valid.length - 1)) * 100).toFixed(2)},${(40 - (((p.apy ?? 0) - min) / span) * 34).toFixed(2)}`,
-    )
-    .join(" ");
-  const zeroY =
-    min < 0 && max > 0 ? 40 - ((0 - min) / span) * 34 : null;
-  return (
-    <div>
-      <svg
-        viewBox="0 0 100 44"
-        className="h-24 w-full"
-        preserveAspectRatio="none"
-        aria-hidden
-      >
-        {zeroY !== null && (
-          <line
-            x1="0"
-            y1={zeroY}
-            x2="100"
-            y2={zeroY}
-            stroke="var(--border)"
-            strokeWidth="1"
-          />
-        )}
-        <polyline
-          points={pts}
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth="1.8"
-        />
-      </svg>
-      <AxisLabels times={valid.map((p) => p.tMs)} />
-    </div>
-  );
-}
-
 function ApyCard({ summary }: { summary: VaultSummary }) {
   const latest = summary.apySeries
     .slice()
     .reverse()
     .find((p) => p.apy !== null);
+  const points: HoverLinePoint[] = summary.apySeries.map((p) => ({
+    tMs: p.tMs,
+    value: p.apy,
+    details: [
+      { label: "Share price", value: p.sharePrice.toFixed(6) },
+      {
+        label: "Annualized",
+        value: p.apy === null ? "—" : fmtPct(p.apy),
+        tone:
+          p.apy === null ? "neutral" : p.apy >= 0 ? "good" : "bad",
+      },
+    ],
+  }));
   return (
     <section
       className="flex flex-col gap-4 rounded-[var(--radius-card)] border p-5"
@@ -213,10 +130,10 @@ function ApyCard({ summary }: { summary: VaultSummary }) {
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-sm font-medium">APY from PLP shares</h2>
+          <h2 className="text-sm font-medium">Pool APY, annualized</h2>
           <p className="mt-1 text-xs" style={{ color: "var(--ink-2)" }}>
-            Rolling 7d annualized return from share price, so deposits and
-            withdrawals do not distort it.
+            Rolling share-price return for the pool; it is not a separate
+            daily reward.
           </p>
         </div>
         <span
@@ -229,7 +146,12 @@ function ApyCard({ summary }: { summary: VaultSummary }) {
           {fmtPct(summary.apy7d)}
         </span>
       </div>
-      <ApySparkline points={summary.apySeries} />
+      <HoverLineChart
+        points={points}
+        formatValue={(value) => fmtPct(value)}
+        tone={(summary.apy7d ?? 0) >= 0 ? "var(--win)" : "var(--loss)"}
+        ariaLabel="Pool APY, annualized"
+      />
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="border-t pt-3" style={{ borderColor: "var(--border)" }}>
           <p className="text-xs" style={{ color: "var(--ink-2)" }}>
@@ -268,6 +190,14 @@ function ApyCard({ summary }: { summary: VaultSummary }) {
 
 function FlowsCard({ flows }: { flows: FlowPoint[] }) {
   const recent = flows.slice(-8).reverse();
+  const chartPoints: HoverLinePoint[] = flows.map((p) => ({
+    tMs: p.tMs,
+    value: p.sharePrice,
+    details: [
+      { label: "Share price", value: p.sharePrice.toFixed(6) },
+      { label: "Vault value", value: `$${fmt$(p.vaultValueUsd, 2)}` },
+    ],
+  }));
   return (
     <section
       className="flex flex-col gap-2 rounded-[var(--radius-card)] border p-5"
@@ -279,7 +209,14 @@ function FlowsCard({ flows }: { flows: FlowPoint[] }) {
           share price, all-time
         </span>
       </div>
-      <Sparkline flows={flows} />
+      <HoverLineChart
+        points={chartPoints}
+        formatValue={(value) => value.toFixed(6)}
+        tone="var(--accent)"
+        ariaLabel="Pool share price"
+        heightClass="h-20"
+        zeroBaseline={false}
+      />
       <div className="flex flex-col gap-1">
         {recent.map((p, i) => {
           const prev = recent[i + 1];
@@ -586,9 +523,9 @@ export default function LpPage() {
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           <NumberCard label="Pool value" value={`$${fmt$(s.vaultValueUsd)}`} />
           <NumberCard
-            label="7d APY"
+            label="Pool APY"
             value={fmtPct(s.apy7d)}
-            sub="from PLP share price"
+            sub="annualized from PLP share price"
           />
           <NumberCard
             label="House earned"

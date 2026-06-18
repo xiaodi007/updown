@@ -21,6 +21,7 @@ import {
   type WalletReader,
 } from "@/lib/wallet";
 import { useTxConfirmation } from "../tx-confirmation";
+import { HoverLineChart, type HoverLinePoint } from "../hover-charts";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
 
@@ -53,6 +54,15 @@ interface LpPositionSummary {
   appreciationPct: number | null;
 }
 
+interface EarningsCurvePoint {
+  tMs: number;
+  totalPnlUsd: number;
+  realizedBetPnlUsd: number;
+  housePnlUsd: number | null;
+  houseValueUsd: number | null;
+  houseCostBasisUsd: number | null;
+}
+
 interface PortfolioSummary {
   generatedAt: string;
   address: string;
@@ -69,6 +79,8 @@ interface PortfolioSummary {
   openCanWinUsd: number;
   openCount: number;
   lpPosition: LpPositionSummary;
+  earningsCurve: EarningsCurvePoint[];
+  earningsCurveIncludesHouse: boolean;
   positions: PortfolioRow[];
 }
 
@@ -87,6 +99,9 @@ function signedMoney(n: number) {
 function signedMaybe(n: number | null | undefined) {
   return n === null || n === undefined ? "-" : signedMoney(n);
 }
+
+const pnlTone = (n: number | null | undefined) =>
+  n === null || n === undefined ? "neutral" : n >= 0 ? "good" : "bad";
 
 function StatCard({
   label,
@@ -122,6 +137,93 @@ function StatCard({
         </p>
       )}
     </div>
+  );
+}
+
+function TotalReturnCard({ portfolio }: { portfolio: PortfolioSummary }) {
+  const curve = portfolio.earningsCurve ?? [];
+  const latest = curve.at(-1);
+  const latestTotal =
+    latest?.totalPnlUsd ??
+    portfolio.realizedPnlUsd +
+      (portfolio.lpPosition.appreciationUsd ?? 0);
+  const points: HoverLinePoint[] = curve.map((p) => ({
+    tMs: p.tMs,
+    value: p.totalPnlUsd,
+    details: [
+      {
+        label: "Total",
+        value: `${signedMoney(p.totalPnlUsd)} dUSDC`,
+        tone: pnlTone(p.totalPnlUsd),
+      },
+      {
+        label: "Bets",
+        value: `${signedMoney(p.realizedBetPnlUsd)} dUSDC`,
+        tone: pnlTone(p.realizedBetPnlUsd),
+      },
+      {
+        label: "House",
+        value:
+          p.housePnlUsd === null
+            ? "Unavailable"
+            : `${signedMoney(p.housePnlUsd)} dUSDC`,
+        tone: pnlTone(p.housePnlUsd),
+      },
+      {
+        label: "House value",
+        value:
+          p.houseValueUsd === null
+            ? "-"
+            : `${money(p.houseValueUsd, 2)} dUSDC`,
+      },
+      {
+        label: "Cost basis",
+        value:
+          p.houseCostBasisUsd === null
+            ? "-"
+            : `${money(p.houseCostBasisUsd, 2)} dUSDC`,
+      },
+    ],
+  }));
+  return (
+    <section
+      className="flex flex-col gap-4 rounded-[var(--radius-card)] border p-5"
+      style={{ background: "var(--surface)", borderColor: "var(--border)" }}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-medium">Total return</h2>
+          <p className="mt-1 text-xs" style={{ color: "var(--ink-2)" }}>
+            Redeemed bets plus House PLP value against cost basis.
+          </p>
+        </div>
+        <span
+          className="num text-2xl leading-tight"
+          style={{
+            color: latestTotal >= 0 ? "var(--win)" : "var(--loss)",
+          }}
+        >
+          {signedMoney(latestTotal)} dUSDC
+        </span>
+      </div>
+      <HoverLineChart
+        points={points}
+        formatValue={(value) => `${signedMoney(value)} dUSDC`}
+        tone={latestTotal >= 0 ? "var(--win)" : "var(--loss)"}
+        ariaLabel="Total portfolio return"
+      />
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs"
+        style={{ borderColor: "var(--border)", color: "var(--ink-2)" }}
+      >
+        <span>Open bets enter only after redemption.</span>
+        <span className="num">
+          {portfolio.earningsCurveIncludesHouse
+            ? "House included"
+            : "House history unavailable"}
+        </span>
+      </div>
+    </section>
   );
 }
 
@@ -520,7 +622,7 @@ export default function PortfolioPage() {
               detail={
                 portfolio.lpPosition.appreciationUsd === null
                   ? "Cost basis unavailable"
-                  : `${signedMaybe(portfolio.lpPosition.appreciationPct)}% vs cost basis`
+                  : "PLP value minus cost basis"
               }
             />
             <StatCard
@@ -538,6 +640,8 @@ export default function PortfolioPage() {
               detail="Open payout not marked to model value"
             />
           </div>
+
+          <TotalReturnCard portfolio={portfolio} />
 
           <div className="grid gap-6 lg:grid-cols-[360px_minmax(0,1fr)]">
             <WithdrawPanel

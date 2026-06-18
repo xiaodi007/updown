@@ -13,7 +13,11 @@ import {
 } from "@updown/chain";
 import { lpLossProbability, stressTest } from "@updown/core";
 import { prisma, touchAppUser } from "./db.js";
-import { summarizeLpPosition, summarizePortfolio } from "./portfolio.js";
+import {
+  summarizeLpPosition,
+  summarizePortfolio,
+  type SharePricePoint,
+} from "./portfolio.js";
 import {
   faucet,
   sponsorAddress,
@@ -264,11 +268,17 @@ function latestSharePrice(v: {
     : null;
 }
 
-let riskCache: { at: number; risk: unknown; flows: FlowPoint[] } | null = null;
+let riskCache: {
+  at: number;
+  risk: unknown;
+  flows: FlowPoint[];
+  apyFlows: FlowPoint[];
+} | null = null;
 
 async function vaultRiskAndFlows(): Promise<{
   risk: unknown;
   flows: FlowPoint[];
+  apyFlows: FlowPoint[];
 }> {
   if (riskCache && Date.now() - riskCache.at < 60_000) return riskCache;
 
@@ -316,6 +326,7 @@ async function vaultRiskAndFlows(): Promise<{
 
   // 2) flows: the protocol's own performance series (newest last)
   let flows: FlowPoint[] = [];
+  let apyFlows: FlowPoint[] = [];
   try {
     const res = await fetch(
       `${SERVER}/predicts/${PREDICT_ID}/vault/performance?range=ALL`,
@@ -336,8 +347,7 @@ async function vaultRiskAndFlows(): Promise<{
       // exact. The server's own `share_price` field returns garbage on recent
       // points (clean fractions like 1.5, 2.0 that don't match value/shares),
       // which would otherwise spike both the APY series and the track record.
-      flows = (body.points ?? [])
-        .slice(-240)
+      apyFlows = (body.points ?? [])
         .map((p) => {
           const sharePrice =
             p.total_shares && p.total_shares > 0
@@ -349,7 +359,9 @@ async function vaultRiskAndFlows(): Promise<{
             vaultValueUsd: p.vault_value / 1e6,
           };
         })
-        .filter((p) => Number.isFinite(p.sharePrice) && p.sharePrice > 0);
+        .filter((p) => Number.isFinite(p.sharePrice) && p.sharePrice > 0)
+        .sort((a, b) => a.tMs - b.tMs);
+      flows = apyFlows.slice(-240);
     }
   } catch {
     // fallback below
@@ -370,9 +382,10 @@ async function vaultRiskAndFlows(): Promise<{
         vaultValueUsd: Number(s.vaultValue) / 1e6,
       }))
       .reverse();
+    apyFlows = flows;
   }
 
-  riskCache = { at: Date.now(), risk, flows };
+  riskCache = { at: Date.now(), risk, flows, apyFlows };
   return riskCache;
 }
 
@@ -382,18 +395,19 @@ app.get("/vault/summary", async (_req, reply) => {
   const num = (s: string | null) => (s === null ? null : Number(s) / 1e6);
   const value = num(v.vaultValue);
   const maxPayout = num(v.totalMaxPayout);
-  const { risk, flows } = await vaultRiskAndFlows();
+  const { risk, flows, apyFlows } = await vaultRiskAndFlows();
   const liveVault = await liveVaultSummary().catch(() => null);
   const economics = vaultEconomicFields(
     liveVault ?? parseSnapshotRawJson(v.rawJson),
   );
-  const apySeries = rollingApySeries(flows).map((p) => ({
+  const apySeriesFull = rollingApySeries(apyFlows);
+  const apySeries = apySeriesFull.slice(-240).map((p) => ({
     tMs: p.tMs,
     sharePrice: p.sharePrice,
     apy: p.apy,
   }));
   const apy7d =
-    apySeries
+    apySeriesFull
       .slice()
       .reverse()
       .find((p) => p.apy !== null)?.apy ?? null;
@@ -814,8 +828,14 @@ app.get("/user/:address/portfolio", async (req, reply) => {
   const fresh = (req.query as { fresh?: string }).fresh === "1";
   await touchAppUser(address);
   const managerIds = await findManagers(address, fresh);
-  const [positions, managerBalances, plpBalanceBase, latestVault, lpEvents] =
-    await Promise.all([
+  const [
+    positions,
+    managerBalances,
+    plpBalanceBase,
+    latestVault,
+    lpEvents,
+    performance,
+  ] = await Promise.all([
     Promise.all(managerIds.map((id) => managerPositions(id))).then((rows) =>
       rows.flat(),
     ),
@@ -828,13 +848,26 @@ app.get("/user/:address/portfolio", async (req, reply) => {
       plpBalance(address),
       prisma.vaultSnapshot.findFirst({
         orderBy: { id: "desc" },
-        select: { vaultValue: true, plpTotalSupply: true },
+        select: { fetchedAt: true, vaultValue: true, plpTotalSupply: true },
       }),
       walletLpEvents(address, { server: SERVER, predictId: PREDICT_ID }).catch(
         () => undefined,
       ),
+      vaultRiskAndFlows().catch(() => ({ apyFlows: [] })),
     ]);
   const sharePrice = latestSharePrice(latestVault);
+  const sharePricePoints: SharePricePoint[] = [
+    ...performance.apyFlows.map((p) => ({
+      tMs: p.tMs,
+      sharePrice: p.sharePrice,
+    })),
+  ];
+  if (latestVault && sharePrice !== null) {
+    sharePricePoints.push({
+      tMs: latestVault.fetchedAt.getTime(),
+      sharePrice,
+    });
+  }
   const shares = Number(plpBalanceBase) / 1e6;
   const lpPosition = summarizeLpPosition({
     shares,
@@ -848,6 +881,8 @@ app.get("/user/:address/portfolio", async (req, reply) => {
     managerBalances,
     positions,
     lpPosition,
+    lpEvents,
+    sharePricePoints,
   });
 });
 

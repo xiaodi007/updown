@@ -2,6 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppNav } from "../app-nav";
+import {
+  HoverBarChart,
+  HoverLineChart,
+  type HoverBarPoint,
+  type HoverLinePoint,
+} from "../hover-charts";
 import { suiscanObjectUrl, suivisionTxUrl } from "@/lib/chain";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8787";
@@ -280,78 +286,40 @@ function Metric({
   );
 }
 
-function Sparkline({
-  points,
-  tone = "var(--accent)",
-}: {
-  points: Array<number | null>;
-  tone?: string;
-}) {
-  const valid = points.filter((p): p is number => Number.isFinite(p ?? NaN));
-  if (valid.length < 2) return <div className="skeleton h-16" aria-hidden />;
-  const min = Math.min(...valid);
-  const max = Math.max(...valid);
-  const span = max - min || 1;
-  const coords = points
-    .map((p, i) => {
-      if (p === null) return null;
-      const x = (i / Math.max(1, points.length - 1)) * 100;
-      const y = 38 - ((p - min) / span) * 34;
-      return `${x.toFixed(2)},${y.toFixed(2)}`;
-    })
-    .filter(Boolean)
-    .join(" ");
-  return (
-    <svg
-      viewBox="0 0 100 42"
-      className="h-20 w-full"
-      preserveAspectRatio="none"
-      aria-hidden
-    >
-      <line
-        x1="0"
-        y1="38"
-        x2="100"
-        y2="38"
-        stroke="var(--border)"
-        strokeWidth="1"
-      />
-      <polyline points={coords} fill="none" stroke={tone} strokeWidth="1.8" />
-    </svg>
-  );
-}
-
 function DeviationBars({ rows }: { rows: QuotePoint[] }) {
   const last = rows.slice(-56);
   if (last.length === 0) return <div className="skeleton h-20" aria-hidden />;
-  const max = Math.max(100, ...last.map((r) => Math.abs(r.deviationBps)));
+  const points: HoverBarPoint[] = last.map((r) => {
+    const color = r.expensive
+      ? "var(--accent)"
+      : r.side === "UP"
+        ? "var(--win)"
+        : "var(--loss)";
+    return {
+      tMs: r.tMs,
+      value: r.deviationBps,
+      color,
+      opacity: r.expensive ? 1 : 0.55,
+      details: [
+        { label: "Side", value: r.side },
+        { label: "Fair", value: `${(r.fair * 100).toFixed(1)}%` },
+        { label: "Ask", value: `${(r.ask * 100).toFixed(1)}%` },
+        {
+          label: "Deviation",
+          value: `${r.deviationBps >= 0 ? "+" : ""}${Math.round(r.deviationBps)}bps`,
+          tone: r.expensive ? "bad" : "neutral",
+        },
+      ],
+    };
+  });
   return (
-    <div
-      className="grid h-24 items-end gap-px"
-      style={{ gridTemplateColumns: `repeat(${last.length}, minmax(0, 1fr))` }}
-      aria-label="quote deviation bars"
-    >
-      {last.map((r) => {
-        const h = Math.max(3, (Math.abs(r.deviationBps) / max) * 88);
-        const color = r.expensive
-          ? "var(--accent)"
-          : r.side === "UP"
-            ? "var(--win)"
-            : "var(--loss)";
-        return (
-          <div
-            key={`${r.tMs}:${r.side}:${r.passId}`}
-            title={`${r.side} ${r.deviationBps}bps vs fair, ask ${(r.ask * 100).toFixed(1)}%`}
-            className="w-full rounded-t-sm"
-            style={{
-              height: h,
-              background: color,
-              opacity: r.expensive ? 1 : 0.55,
-            }}
-          />
-        );
-      })}
-    </div>
+    <HoverBarChart
+      points={points}
+      formatValue={(value) =>
+        `${value >= 0 ? "+" : ""}${Math.round(value)}bps`
+      }
+      ariaLabel="Quote deviation bars"
+    />
   );
 }
 
@@ -465,6 +433,29 @@ export default function StatusPage() {
     summary.degraded.length === 0 &&
     (summary.lags.quoteAuditMs ?? Infinity) < 90_000 &&
     (summary.lags.vaultSnapshotMs ?? Infinity) < 120_000;
+  const vaultChartPoints: HoverLinePoint[] =
+    summary?.vaultSeries.map((p) => ({
+      tMs: p.tMs,
+      value: p.sharePrice,
+      details: [
+        {
+          label: "Share price",
+          value: p.sharePrice === null ? "-" : p.sharePrice.toFixed(6),
+        },
+        {
+          label: "Vault value",
+          value: `$${fmt$(p.vaultValueUsd, 2)}`,
+        },
+        {
+          label: "Withdrawable",
+          value: `$${fmt$(p.availableWithdrawalUsd, 2)}`,
+        },
+        {
+          label: "Open max payout",
+          value: `$${fmt$(p.totalMaxPayoutUsd, 2)}`,
+        },
+      ],
+    })) ?? [];
 
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-5 py-8">
@@ -704,8 +695,13 @@ export default function StatusPage() {
                   tone={poolMatches ? "good" : "bad"}
                 />
               </div>
-              <Sparkline
-                points={summary.vaultSeries.map((p) => p.sharePrice)}
+              <HoverLineChart
+                points={vaultChartPoints}
+                formatValue={(value) => value.toFixed(6)}
+                tone="var(--accent)"
+                ariaLabel="Vault share price"
+                heightClass="h-20"
+                zeroBaseline={false}
               />
               <div className="grid grid-cols-2 gap-3">
                 <Metric
